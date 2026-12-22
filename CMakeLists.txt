@@ -13,11 +13,15 @@ endif()
 find_package(SFML 2.6 COMPONENTS graphics REQUIRED)
 find_package(nlohmann_json 3 REQUIRED)
 
-add_executable(traffic_sim src/main/cpp/loadMap.cpp)
+add_executable(traffic_sim
+  src/main/cpp/main.cpp
+  src/main/cpp/MapLoader.cpp
+  src/main/cpp/RoadNetwork.cpp
+  src/main/cpp/Renderer.cpp)
 target_link_libraries(traffic_sim PRIVATE sfml-graphics nlohmann_json::nlohmann_json)
 target_compile_options(traffic_sim PRIVATE -Wall -Wextra)
 
-# The loader opens roads.json from the working directory, so keep a current
+# The program opens roads.json from the working directory, so keep a current
 # copy next to the binary.
 add_custom_target(copy_roads
   COMMAND ${CMAKE_COMMAND} -E copy_if_different
