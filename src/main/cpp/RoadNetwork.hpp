@@ -22,6 +22,7 @@ public:
 
 private:
     std::size_t edgeAt(double s) const;
+    Vec2 headingAt(std::size_t i) const;       // average direction either side of point i
     std::vector<Vec2> pts;
     std::vector<double> d;
 };

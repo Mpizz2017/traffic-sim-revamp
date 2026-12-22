@@ -12,7 +12,8 @@ cd build && ./traffic_sim
 Run it from `build/`, where the build puts a copy of `roads.json`.
 
 Drag to pan, scroll to zoom, `F` to fit the whole map, `N` to show or
-hide ramp numbers, `Esc` to quit. To open a
+hide ramp numbers, `A` to show or hide direction arrows, `C` to switch segment colors or plain pavement, `T` to follow
+the car, `+` / `-` to speed up or slow down time, `Esc` to quit. To open a
 different map: `./traffic_sim path/to/roads.json`.
 
 ## Code
@@ -21,5 +22,6 @@ different map: `./traffic_sim path/to/roads.json`.
 |---|---|
 | `MapLoader` | Reads `roads.json` as the editor exports it |
 | `RoadNetwork` | Stitches segments into highways and turns merge zones into lanes |
-| `Renderer` | Draws the network |
+| `Simulation` | Moves the cars, in fixed time steps |
+| `Renderer` | Draws the network and cars |
 | `main.cpp` | Window and controls |

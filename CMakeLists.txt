@@ -17,6 +17,7 @@ add_executable(traffic_sim
   src/main/cpp/main.cpp
   src/main/cpp/MapLoader.cpp
   src/main/cpp/RoadNetwork.cpp
+  src/main/cpp/Simulation.cpp
   src/main/cpp/Renderer.cpp)
 target_link_libraries(traffic_sim PRIVATE sfml-graphics nlohmann_json::nlohmann_json)
 target_compile_options(traffic_sim PRIVATE -Wall -Wextra)

@@ -3,10 +3,18 @@
 #include <cmath>
 #include <exception>
 #include <iostream>
+#include <string>
 
 #include "MapLoader.hpp"
 #include "Renderer.hpp"
 #include "RoadNetwork.hpp"
+#include "Simulation.hpp"
+
+static std::string describe(const Car& car, int timeScale) {
+    return std::to_string(std::lround(car.speed * 2.23694)) + " mph    "
+         + std::to_string(std::lround(car.s / 100) / 10) + "." + std::to_string(std::lround(car.s / 100) % 10)
+         + " km along    time x" + std::to_string(timeScale);
+}
 
 static void run(const Network& net) {
     sf::ContextSettings settings;
@@ -19,6 +27,11 @@ static void run(const Network& net) {
     const double minScale = renderer.fit(window.getSize()).scale / 4;
     Camera cam = renderer.fit(window.getSize());
     DrawOptions options;
+    Simulation sim(net);
+    sf::Clock clock;
+    double pending = 0;      // simulated time not stepped yet
+    int timeScale = 1;
+    bool following = false;
     bool dragging = false;
     sf::Vector2i last;
 
@@ -29,14 +42,25 @@ static void run(const Network& net) {
                 window.close();
             } else if (e.type == sf::Event::KeyPressed) {
                 if (e.key.code == sf::Keyboard::Escape) window.close();
-                if (e.key.code == sf::Keyboard::F) cam = renderer.fit(window.getSize());
+                if (e.key.code == sf::Keyboard::F) { cam = renderer.fit(window.getSize()); following = false; }
                 if (e.key.code == sf::Keyboard::N) options.rampNumbers = !options.rampNumbers;
+                if (e.key.code == sf::Keyboard::A) options.arrows = !options.arrows;
+                if (e.key.code == sf::Keyboard::C) options.segmentColors = !options.segmentColors;
+                if (e.key.code == sf::Keyboard::T) {
+                    following = !following;
+                    if (following) cam.scale = std::max(cam.scale, 5.0);
+                }
+                if (e.key.code == sf::Keyboard::Equal || e.key.code == sf::Keyboard::Add)
+                    timeScale = std::min(timeScale * 2, 64);
+                if (e.key.code == sf::Keyboard::Hyphen || e.key.code == sf::Keyboard::Subtract)
+                    timeScale = std::max(timeScale / 2, 1);
             } else if (e.type == sf::Event::MouseButtonPressed && e.mouseButton.button == sf::Mouse::Left) {
                 dragging = true;
                 last = { e.mouseButton.x, e.mouseButton.y };
             } else if (e.type == sf::Event::MouseButtonReleased || e.type == sf::Event::LostFocus) {
                 dragging = false;
             } else if (e.type == sf::Event::MouseMoved && dragging) {
+                following = false;
                 cam.center.x -= (e.mouseMove.x - last.x) / cam.scale;
                 cam.center.y += (e.mouseMove.y - last.y) / cam.scale;
                 last = { e.mouseMove.x, e.mouseMove.y };
@@ -50,7 +74,19 @@ static void run(const Network& net) {
                 cam.scale = next;
             }
         }
-        renderer.draw(window, cam, options);
+
+        // Cap the frame time so a stall (moving the window, say) doesn't cause a big jump.
+        pending += std::min(clock.restart().asSeconds(), 0.1f) * timeScale;
+        for (; pending >= Simulation::STEP; pending -= Simulation::STEP) sim.step();
+
+        std::string status;
+        if (!sim.cars().empty()) {
+            const Car& car = sim.cars().front();
+            const Highway& hw = net.highways[car.highway];
+            if (following) cam.center = hw.line.at(car.s, hw.laneOffset(car.lane, car.s));
+            status = describe(car, timeScale);
+        }
+        renderer.draw(window, cam, options, sim.cars(), status);
         window.display();
     }
 }

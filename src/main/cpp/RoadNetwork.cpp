@@ -34,8 +34,22 @@ Vec2 Polyline::at(double s, double right) const {
     const std::size_t i = edgeAt(s);
     const Vec2 dir = direction(s);
     const double along = s - d[i];
-    return { pts[i].x + dir.x * along + dir.y * right,
-             pts[i].y + dir.y * along - dir.x * right };
+    Vec2 p { pts[i].x + dir.x * along, pts[i].y + dir.y * along };
+    if (right != 0) {
+        // Ease between the headings at each end, so lanes bend rather than skip sideways.
+        const double t = along / (d[i + 1] - d[i]);
+        const Vec2 a = headingAt(i), b = headingAt(i + 1);
+        const Vec2 h { a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t };
+        const double len = std::hypot(h.x, h.y);
+        if (len > 1e-9) { p.x += h.y / len * right; p.y -= h.x / len * right; }
+    }
+    return p;
+}
+
+Vec2 Polyline::headingAt(std::size_t i) const {
+    const Vec2 a = direction(i ? d[i - 1] : 0), b = direction(d[i]);
+    const double len = std::hypot(a.x + b.x, a.y + b.y);
+    return len > 1e-9 ? Vec2 { (a.x + b.x) / len, (a.y + b.y) / len } : b;
 }
 
 double Polyline::project(Vec2 p, double lo, double hi) const {
