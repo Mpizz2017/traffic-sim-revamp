@@ -1,0 +1,25 @@
+cmake_minimum_required(VERSION 3.16)
+project(traffic_sim LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+endif()
+
+# Ubuntu: sudo apt install libsfml-dev nlohmann-json3-dev
+find_package(SFML 2.6 COMPONENTS graphics REQUIRED)
+find_package(nlohmann_json 3 REQUIRED)
+
+add_executable(traffic_sim src/main/cpp/loadMap.cpp)
+target_link_libraries(traffic_sim PRIVATE sfml-graphics nlohmann_json::nlohmann_json)
+target_compile_options(traffic_sim PRIVATE -Wall -Wextra)
+
+# The loader opens roads.json from the working directory, so keep a current
+# copy next to the binary.
+add_custom_target(copy_roads
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          ${CMAKE_SOURCE_DIR}/src/main/cpp/roads.json ${CMAKE_BINARY_DIR}/roads.json)
+add_dependencies(traffic_sim copy_roads)
