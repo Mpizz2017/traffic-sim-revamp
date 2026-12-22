@@ -16,6 +16,8 @@ struct DrawOptions {
     bool rampNumbers = true;
     bool arrows = true;
     bool segmentColors = true;   // off: plain grey pavement
+    bool hills = false;          // colour the highway by slope instead
+    int selected = 0;            // id of the highlighted car, 0 for none
 };
 
 // Draws the network and cars. Reads them, never changes them.
@@ -25,14 +27,15 @@ public:
 
     Camera fit(sf::Vector2u size) const;    // camera that shows the whole map
     void draw(sf::RenderTarget& target, const Camera& camera, const DrawOptions& options,
-              const std::vector<Car>& cars, const std::string& status);
+              const Simulation& sim, const std::string& status);
 
 private:
     using Width = std::function<double(double)>;   // metres wide at distance s
+    using Paint = std::function<sf::Color(double)>;
 
-    void strip(const Polyline& line, const Width& width, sf::Color color);
+    void strip(const Polyline& line, const Width& width, const Paint& paint);
     void laneMarkings(const Highway& hw);
-    void drawCar(const Car& car);
+    void drawCars(const Simulation& sim);
     void arrows(const Polyline& line, const std::function<double(double)>& offset, double from, double to);
     void rampLabels();
     float legendHeight() const;

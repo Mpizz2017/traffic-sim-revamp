@@ -75,6 +75,27 @@ int Highway::lanesAt(double s) const {
     return sections.back().lanes;
 }
 
+double Highway::speedLimit(double s) const {
+    double limit = speedZones.front().limit;
+    for (const auto& z : speedZones)
+        if (s >= z.fromS) limit = z.limit;
+    return limit;
+}
+
+double Highway::height(double s) const {
+    if (heights.size() < 2) return 0;
+    const double x = std::clamp(s / heightSpacing, 0.0, heights.size() - 1.0);
+    const std::size_t i = std::min(static_cast<std::size_t>(x), heights.size() - 2);
+    return heights[i] + (heights[i + 1] - heights[i]) * (x - static_cast<double>(i));
+}
+
+double Highway::grade(double s) const {
+    // Measured across two spacings, so the slope eases from one stretch to the next.
+    const double lo = std::max(0.0, s - heightSpacing);
+    const double hi = std::min(line.length(), s + heightSpacing);
+    return hi > lo ? (height(hi) - height(lo)) / (hi - lo) : 0;
+}
+
 double Highway::laneOffset(int index, double s) const {
     return (index - (lanesAt(s) - 1) / 2.0) * laneWidth;
 }
@@ -84,6 +105,45 @@ double Highway::laneOffset(int index, double s) const {
 namespace {
 
 struct Place { int highway; double s; };
+
+struct HeightSample { double s, height; };
+
+// Turns samples along a highway into evenly spaced road heights.
+std::vector<double> roadHeights(const std::vector<HeightSample>& samples, double length, double spacing) {
+    constexpr double DIP_WIDTH = 300;   // narrower dips are ground under a bridge, not the road
+    constexpr double SMOOTH = 120;      // metres, standard deviation
+
+    const int n = static_cast<int>(std::ceil(length / spacing)) + 1;
+    std::vector<double> raw(n);
+    std::size_t j = 0;
+    for (int i = 0; i < n; ++i) {
+        const double s = std::min(i * spacing, length);
+        while (j + 2 < samples.size() && samples[j + 1].s < s) ++j;
+        const HeightSample &a = samples[j], &b = samples[j + 1];
+        const double t = b.s > a.s ? std::clamp((s - a.s) / (b.s - a.s), 0.0, 1.0) : 0;
+        raw[i] = a.height + (b.height - a.height) * t;
+    }
+
+    // Highest nearby, then lowest of those: fills narrow dips and leaves everything else.
+    const int r = static_cast<int>(std::lround(DIP_WIDTH / spacing / 2));
+    std::vector<double> high(n), filled(n), out(n);
+    for (int i = 0; i < n; ++i)
+        high[i] = *std::max_element(raw.begin() + std::max(0, i - r), raw.begin() + std::min(n, i + r + 1));
+    for (int i = 0; i < n; ++i)
+        filled[i] = *std::min_element(high.begin() + std::max(0, i - r), high.begin() + std::min(n, i + r + 1));
+
+    const int reach = static_cast<int>(std::lround(3 * SMOOTH / spacing));
+    for (int i = 0; i < n; ++i) {
+        double sum = 0, weights = 0;
+        for (int k = std::max(0, i - reach); k < std::min(n, i + reach + 1); ++k) {
+            const double x = (k - i) * spacing / SMOOTH, w = std::exp(-x * x / 2);
+            sum += w * filled[k];
+            weights += w;
+        }
+        out[i] = sum / weights;
+    }
+    return out;
+}
 
 class Builder {
 public:
@@ -138,7 +198,8 @@ private:
         hw.direction = first.direction;
         hw.laneWidth = first.laneWidth;
         const int index = static_cast<int>(net.highways.size());
-        std::size_t count = 0;
+        std::size_t count = 0, flat = 0;
+        std::vector<HeightSample> samples;
 
         for (const MapSegment* seg = &first; seg; ++count) {
             const double from = hw.line.length();
@@ -147,6 +208,9 @@ private:
                 highwayNodes[n.id] = { index, hw.line.length() };
             }
             const double to = hw.line.length();
+            if (seg->heights.size() < 2) ++flat;
+            for (std::size_t i = 0; seg->heights.size() > 1 && i < seg->heights.size(); ++i)
+                samples.push_back({ from + (to - from) * i / (seg->heights.size() - 1), seg->heights[i] });
             if (!hw.sections.empty() && hw.sections.back().lanes == seg->lanes)
                 hw.sections.back().endS = to;
             else
@@ -157,6 +221,9 @@ private:
             seg = next == byStart.end() ? nullptr : next->second;
         }
         if (hw.line.points().size() < 2) throw std::runtime_error(first.id + " has no length");
+
+        if (samples.size() > 1) hw.heights = roadHeights(samples, hw.line.length(), hw.heightSpacing);
+        if (flat) warn(std::to_string(flat) + " highway segments have no heights; use Fill heights in the road editor");
 
         int most = 0;
         for (const auto& sec : hw.sections) most = std::max(most, sec.lanes);
@@ -253,6 +320,7 @@ private:
             } else {
                 lane.ramp = ramp->second;
                 net.ramps[ramp->second].highway = place->second.highway;
+                net.ramps[ramp->second].zone = static_cast<int>(hw.lanes.size());
             }
             hw.lanes.push_back(std::move(lane));
         }

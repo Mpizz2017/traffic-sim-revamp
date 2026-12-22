@@ -33,6 +33,7 @@ void from_json(const nlohmann::json& j, MapSegment& s) {
     s.source    = get_or<std::string>(j, "source", "");
     s.sourceId  = get_or<std::string>(j, "sourceId", "");
     s.number    = get_or(j, "number", -1);
+    s.heights   = get_or(j, "heights", std::vector<double>());
     if (s.nodes.size() < 2) throw std::runtime_error(s.id + " needs at least two nodes");
 }
 

@@ -49,6 +49,15 @@ The editor guesses which kind it is; change it under **Zone** if it's wrong.
 The highway end (the last node when converging, the first when diverging) links
 to the nearest highway node within 35 m.
 
+## Heights
+
+Heights come from the public Terrain Tiles set (USGS data in the US). New and
+reshaped segments fill in by themselves about a second after you stop editing.
+
+For a map made before heights existed, **Load JSON**, press **Fill heights**,
+then **Export JSON**. Export also fills anything still missing. If the server
+can't be reached, the map still exports and those segments are treated as flat.
+
 ## Saving and loading
 
 **Export JSON** downloads `roads.json`, and **Load JSON** reads it back. There is

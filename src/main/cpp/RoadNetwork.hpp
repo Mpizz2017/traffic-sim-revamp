@@ -46,6 +46,10 @@ struct Lane {
     Polyline line;                         // the lane's centre, as drawn
 };
 
+constexpr double MPH = 2.236936;   // metres per second to miles per hour
+
+struct SpeedZone { double fromS, limit; };           // limit in m/s
+
 struct Section { double startS, endS; int lanes; };  // stretch with a constant lane count
 
 struct Highway {
@@ -55,6 +59,15 @@ struct Highway {
     std::vector<Section> sections;
     std::vector<Lane> lanes;
 
+    std::vector<SpeedZone> speedZones { { 0, 55 / MPH } };
+    std::vector<double> heights;           // metres above sea level, evenly spaced; empty = flat
+    double heightSpacing = 50;
+
+    std::vector<double> hourly;            // cars entering at the start in each hour of the day
+
+    double speedLimit(double s) const;
+    double height(double s) const;
+    double grade(double s) const;          // slope ahead: 0.04 climbs 4 m in every 100
     int lanesAt(double s) const;
     double laneOffset(int index, double s) const;  // metres right of `line`
 };
@@ -67,6 +80,8 @@ struct Ramp {
     double laneWidth = 3.7;
     Polyline line;
     int highway = -1;                      // index into Network::highways, -1 if unconnected
+    int zone = -1;                         // its merge or exit lane, an index into Highway::lanes
+    std::vector<double> hourly;            // cars using it in each hour of the day
 };
 
 struct Network {

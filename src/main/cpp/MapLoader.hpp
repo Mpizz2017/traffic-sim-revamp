@@ -16,6 +16,7 @@ struct MapSegment {
     int lanes = 1;
     double laneWidth = 3.7;
     std::vector<MapNode> nodes;
+    std::vector<double> heights;   // metres, evenly spaced from first node to last; may be empty
 };
 
 struct MapData {

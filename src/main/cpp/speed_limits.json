@@ -1,0 +1,12 @@
+{
+  "highways": [
+    {
+      "name": "Route 15",
+      "direction": "north",
+      "zones": [
+        { "fromKm": 0, "mph": 50 },
+        { "fromKm": 14.2, "mph": 55 }
+      ]
+    }
+  ]
+}

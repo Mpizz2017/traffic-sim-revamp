@@ -165,7 +165,8 @@ body.no-stage #divider,body.no-stage #stage{display:none}
   </div>
   <div class="sect"><h2>Selected segment</h2><div id="inspector"></div></div>
   <div class="sect grow"><h2>Segments</h2><div class="list" id="list"></div></div>
-  <div class="foot">
+  <div class="foot" style="flex-wrap:wrap">
+    <button class="btn" id="btnHeights" type="button" style="flex-basis:100%">Fill heights</button>
     <button class="btn" id="btnImport" type="button">Load JSON</button>
     <button class="btn primary" id="btnExport" type="button">Export JSON</button>
     <input type="file" id="file" accept=".json,application/json" hidden>
@@ -181,6 +182,7 @@ body.no-stage #divider,body.no-stage #stage{display:none}
 const DEFAULT_LANE_WIDTH = 3.7;
 const SNAP_PX    = 14;
 const LINK_M     = 35;   // ground metres, so the reach is the same at every zoom
+const HEIGHT_STEP = 50;  // metres between height samples along a segment
 const GREENWICH  = [41.0262, -73.6282];
 
 const TYPES = {
@@ -328,6 +330,133 @@ function problemWith(s) {
     return "Set what this ramp connects to, so the parser knows whether to keep or kill the vehicle.";
   return null;
 }
+
+/* ===================== heights ===================== */
+
+// Ground heights from the public Terrain Tiles set (USGS data in the US).
+// They are stored by shape rather than on the segment: moving a node makes a
+// segment's heights go missing by itself, and undoing the move brings them back.
+const TILE_URL   = (z, x, y) => `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+const TILE_ZOOM  = 14;        // about 7 m per pixel here
+const TILE_TRIES = 3;
+const FILL_AT_ONCE = 8;       // segments being filled at the same time
+
+const heights = {
+  byShape: new Map(),
+  waitForButton: new Set(),   // shapes loaded without heights: filled when asked, or on export
+  timer: null, busy: null
+};
+
+const shapeKey  = s => s.nodes.map(n => `${(+n.lat).toFixed(7)},${(+n.lng).toFixed(7)}`).join(" ");
+const heightsOf = s => heights.byShape.get(shapeKey(s)) || null;
+
+// Evenly spaced points from the first node to the last.
+function heightPoints(nodes) {
+  const origin = nodes[0];
+  const p = nodes.map(n => toLocal(n, origin));
+  const dist = [0];
+  for (let i = 1; i < p.length; i++) dist.push(dist[i - 1] + Math.hypot(p[i].x - p[i-1].x, p[i].y - p[i-1].y));
+  const total = dist[dist.length - 1];
+  const count = Math.max(1, Math.ceil(total / HEIGHT_STEP));
+  const out = [];
+  for (let k = 0, i = 0; k <= count; k++) {
+    const d = total * k / count;
+    while (i < nodes.length - 2 && dist[i + 1] < d) i++;
+    const len = dist[i + 1] - dist[i];
+    const t = len > 0 ? Math.min(1, (d - dist[i]) / len) : 0;
+    const a = nodes[i], b = nodes[i + 1];
+    out.push([ +(a.lng + (b.lng - a.lng) * t).toFixed(7), +(a.lat + (b.lat - a.lat) * t).toFixed(7) ]);
+  }
+  return out;
+}
+
+const tiles = new Map();      // "x/y" -> promise of 256 x 256 heights
+
+function loadTile(x, y) {
+  const key = `${x}/${y}`;
+  if (!tiles.has(key)) {
+    const job = (async () => {
+      for (let tries = 1; ; tries++) {
+        try {
+          const reply = await fetch(TILE_URL(TILE_ZOOM, x, y), { signal:AbortSignal.timeout(15000) });
+          if (!reply.ok) throw new Error(`the elevation server answered ${reply.status}`);
+          const image = await createImageBitmap(await reply.blob(),
+            { premultiplyAlpha:"none", colorSpaceConversion:"none" });
+          const c = new OffscreenCanvas(256, 256).getContext("2d", { willReadFrequently:true });
+          c.drawImage(image, 0, 0);
+          const px = c.getImageData(0, 0, 256, 256).data, out = new Float32Array(65536);
+          // each pixel's colour spells out its height
+          for (let i = 0; i < 65536; i++) out[i] = px[i*4] * 256 + px[i*4+1] + px[i*4+2] / 256 - 32768;
+          return out;
+        } catch (e) {
+          if (tries >= TILE_TRIES) throw e;
+        }
+      }
+    })();
+    tiles.set(key, job);
+    job.catch(() => tiles.delete(key));     // so a later attempt starts fresh
+  }
+  return tiles.get(key);
+}
+
+async function heightAt([lng, lat]) {
+  const size = 256 * 2 ** TILE_ZOOM, r = lat * Math.PI / 180;
+  const px = (lng + 180) / 360 * size - .5;
+  const py = (1 - Math.asinh(Math.tan(r)) / Math.PI) / 2 * size - .5;
+  const x = Math.floor(px), y = Math.floor(py), fx = px - x, fy = py - y;
+  const pixel = async (a, b) => (await loadTile(a >> 8, b >> 8))[(b & 255) * 256 + (a & 255)];
+  const [nw, ne, sw, se] = await Promise.all([pixel(x, y), pixel(x+1, y), pixel(x, y+1), pixel(x+1, y+1)]);
+  return +((nw * (1-fx) + ne * fx) * (1-fy) + (sw * (1-fx) + se * fx) * fy).toFixed(2);
+}
+
+const needHeights = all => state.segments.filter(s => s.nodes.length > 1 && !heightsOf(s)
+  && (all || !heights.waitForButton.has(shapeKey(s))));
+
+// Fills every segment that needs it. Returns how many are still without heights.
+async function fillHeights(all) {
+  while (heights.busy) await heights.busy.catch(() => {});
+  const jobs = needHeights(all).map(s => ({ key:shapeKey(s), points:heightPoints(s.nodes) }));
+  if (jobs.length) {
+    const queue = jobs.slice();
+    let done = 0;
+    const worker = async () => {
+      for (let j; (j = queue.shift());) {
+        heights.byShape.set(j.key, await Promise.all(j.points.map(heightAt)));
+        heights.waitForButton.delete(j.key);
+        showHeightStatus(`Filling heights… ${Math.round(100 * ++done / jobs.length)}%`);
+      }
+    };
+    showHeightStatus("Filling heights…");
+    heights.busy = Promise.all(Array.from({ length:FILL_AT_ONCE }, worker));
+    try { await heights.busy; } finally { heights.busy = null; showHeightStatus(); renderInspector(); }
+  }
+  return needHeights(true).length;
+}
+
+function showHeightStatus(text) {
+  const b = document.getElementById("btnHeights"), n = needHeights(true).length;
+  b.textContent = text || (n ? `Fill heights (${n} missing)` : state.segments.length ? "Heights up to date" : "Fill heights");
+  b.disabled = !!text || !n;
+}
+
+// New and reshaped segments fill themselves once you pause.
+function scheduleHeights() {
+  clearTimeout(heights.timer);
+  heights.timer = setTimeout(() => {
+    if (drag) { scheduleHeights(); return; }
+    if (heights.busy) return scheduleHeights();
+    showHeightStatus();
+    if (needHeights(false).length)
+      fillHeights(false).catch(e => toast(`Couldn't get heights: ${e.message}. They'll be retried.`, true));
+  }, 800);
+}
+
+document.getElementById("btnHeights").addEventListener("click", async () => {
+  try {
+    const left = await fillHeights(true);
+    toast(left ? `${left} segments have no height data here.` : "Heights filled. Export to save them.", !!left);
+  } catch (e) { toast(`Couldn't get heights: ${e.message}.`, true); }
+});
 
 /* ===================== undo ===================== */
 
@@ -545,6 +674,7 @@ function render() {
 
   renderDraft();
   renderTools(); renderStatus(); renderInspector(); renderList(); drawStage();
+  scheduleHeights();
 }
 
 function addNodeHandle(s, i, n, colour, isSel) {
@@ -1094,6 +1224,10 @@ function renderInspector() {
       : `<span style="color:var(--bad)">not linked</span>`));
   }
 
+  const h = heightsOf(s);
+  rows.push(row("Height", `<span class="num" style="color:var(--fg-dim)">${h
+    ? `${Math.round(h[0])} m → ${Math.round(h[h.length - 1])} m` : "not filled"}</span>`));
+
   const problem = problemWith(s);
   host.innerHTML = rows.join("")
     + (problem ? `<div class="flag"><span>!</span><span>${problem}</span></div>` : "")
@@ -1186,6 +1320,7 @@ function buildExport() {
       sourceId:  s.source === "highway" ? (s.sourceId || null) : null,
       lanes:     s.lanes,
       laneWidth: s.laneWidth || state.laneWidth,
+      heights:   heightsOf(s),   // metres, evenly spaced from the first node to the last
       nodes:     s.nodes.map((n, i) => ({
         id:  n.id,
         tag: n.tag || (i === 0 ? "start" : i === s.nodes.length - 1 ? "end" : "shape"),
@@ -1197,7 +1332,7 @@ function buildExport() {
   };
 }
 
-document.getElementById("btnExport").addEventListener("click", () => {
+document.getElementById("btnExport").addEventListener("click", async () => {
   if (!state.segments.length) { toast("Nothing to export yet.", true); return; }
   const problems = state.segments.filter(problemWith);
   if (problems.length) {
@@ -1205,13 +1340,18 @@ document.getElementById("btnExport").addEventListener("click", () => {
     toast(`${problems.length} segment${problems.length === 1 ? "" : "s"} still incomplete. Fix ${problems[0].id} first.`, true);
     return;
   }
+  let missing = needHeights(true).length;
+  if (missing) {
+    try { missing = await fillHeights(true); } catch (e) { missing = needHeights(true).length; }
+  }
   const blob = new Blob([JSON.stringify(buildExport(), null, 2)], { type:"application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
   a.download = "roads.json";
   a.click();
   URL.revokeObjectURL(a.href);
-  toast(`Exported ${state.segments.length} segments.`);
+  toast(missing ? `Exported, but ${missing} segments have no heights. Those will be flat.`
+                : `Exported ${state.segments.length} segments.`, !!missing);
 });
 
 document.getElementById("btnImport").addEventListener("click", () => document.getElementById("file").click());
@@ -1241,6 +1381,12 @@ document.getElementById("file").addEventListener("change", async ev => {
       }))
     }));
 
+    state.segments.forEach((s, i) => {
+      const h = data.segments[i].heights;
+      if (Array.isArray(h) && h.length > 1) heights.byShape.set(shapeKey(s), h);
+      else if (!heightsOf(s)) heights.waitForButton.add(shapeKey(s));
+    });
+
     // older exports identified the stations by position
     for (const s of state.segments) {
       if (s.type !== "merge" || s.nodes.some(n => n.tag)) continue;
@@ -1260,7 +1406,9 @@ document.getElementById("file").addEventListener("change", async ev => {
     render();
     const all = state.segments.flatMap(s => s.nodes);
     if (all.length) map.fitBounds(L.latLngBounds(all.map(n => [n.lat, n.lng])).pad(.25));
-    toast(`Loaded ${state.segments.length} segments.`);
+    showHeightStatus();
+    const without = needHeights(true).length;
+    toast(`Loaded ${state.segments.length} segments.` + (without ? ` ${without} need heights: press Fill heights.` : ""));
   } catch (err) {
     toast("That file isn't a road export this editor understands.", true);
   }

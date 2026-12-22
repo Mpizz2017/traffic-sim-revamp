@@ -17,7 +17,9 @@ const sf::Color EXIT_LANE(190, 140, 255);
 const sf::Color INK(18, 21, 26);
 const sf::Color PAPER(235, 239, 244);
 const sf::Color ASPHALT(74, 80, 90);
-const sf::Color CAR(226, 44, 60);
+const sf::Color CHOSEN(90, 255, 120);
+const sf::Color UPHILL(214, 120, 40);
+const sf::Color DOWNHILL(40, 150, 150);
 
 const double ARROW_GAP_PX = 110;
 const double DETAIL_SCALE = 2.0;   // px per metre where individual lanes become readable
@@ -28,6 +30,22 @@ const char* FONTS[] = {
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
     "/mnt/c/Windows/Fonts/arial.ttf",
 };
+
+sf::Color mix(sf::Color a, sf::Color b, double t) {
+    const auto part = [t](int x, int y) { return static_cast<sf::Uint8>(std::lround(x + (y - x) * t)); };
+    return { part(a.r, b.r), part(a.g, b.g), part(a.b, b.b) };
+}
+
+// Calm blue, through white, to aggressive red.
+sf::Color driverColor(double aggression) {
+    const sf::Color calm(50, 110, 255), average(245, 245, 245), aggressive(232, 30, 45);
+    return aggression < 0.5 ? mix(calm, average, aggression * 2) : mix(average, aggressive, aggression * 2 - 1);
+}
+
+sf::Color hillColor(double grade) {
+    const double steep = std::min(1.0, std::abs(grade) / 0.06);
+    return mix(ASPHALT, grade > 0 ? UPHILL : DOWNHILL, steep);
+}
 
 }  // namespace
 
@@ -67,7 +85,7 @@ bool Renderer::onScreen(sf::Vector2f p, float m) const {
 }
 
 void Renderer::draw(sf::RenderTarget& target, const Camera& camera, const DrawOptions& options,
-                    const std::vector<Car>& cars, const std::string& status) {
+                    const Simulation& sim, const std::string& status) {
     out = &target;
     cam = camera;
     opt = options;
@@ -75,13 +93,16 @@ void Renderer::draw(sf::RenderTarget& target, const Camera& camera, const DrawOp
     target.setView(sf::View(sf::FloatRect(0, 0, size.x, size.y)));
     target.clear(BACKGROUND);
 
-    const auto paint = [&](sf::Color c) { return opt.segmentColors ? c : ASPHALT; };
+    const auto paint = [&](sf::Color c) {
+        return [c = opt.segmentColors && !opt.hills ? c : ASPHALT](double) { return c; };
+    };
     for (const auto& r : net.ramps) {
         const double w = atLeast(r.lanes * r.laneWidth, 2);
         strip(r.line, [w](double) { return w; }, paint(r.on ? ON_RAMP : OFF_RAMP));
     }
     for (const auto& h : net.highways)
-        strip(h.line, [&](double s) { return atLeast(h.lanesAt(s) * h.laneWidth, 4); }, paint(HIGHWAY));
+        strip(h.line, [&](double s) { return atLeast(h.lanesAt(s) * h.laneWidth, 4); },
+              opt.hills ? Paint([&](double s) { return hillColor(h.grade(s)); }) : Paint(paint(HIGHWAY)));
     for (const auto& h : net.highways) {
         for (const auto& l : h.lanes) {
             if (l.kind == LaneKind::Regular) continue;
@@ -109,7 +130,7 @@ void Renderer::draw(sf::RenderTarget& target, const Camera& camera, const DrawOp
         }
     }
 
-    for (const Car& car : cars) drawCar(car);
+    drawCars(sim);
 
     if (!hasFont) return;
     if (opt.rampNumbers) rampLabels();
@@ -117,7 +138,7 @@ void Renderer::draw(sf::RenderTarget& target, const Camera& camera, const DrawOp
     statusBar(status);
 }
 
-void Renderer::strip(const Polyline& line, const Width& width, sf::Color color) {
+void Renderer::strip(const Polyline& line, const Width& width, const Paint& paint) {
     const auto& p = line.points();
     const auto& d = line.dist();
     sf::VertexArray va(sf::TriangleStrip);
@@ -128,6 +149,7 @@ void Renderer::strip(const Polyline& line, const Width& width, sf::Color color) 
         Vec2 t { a.x + b.x, a.y + b.y };
         const double len = std::hypot(t.x, t.y);
         t = len > 1e-9 ? Vec2 { t.x / len, t.y / len } : b;
+        const sf::Color color = paint(d[i]);
         const double half = width(d[i]) / 2 / std::max(0.5, t.x * b.x + t.y * b.y);
         va.append({ toScreen({ p[i].x - t.y * half, p[i].y + t.x * half }), color });
         va.append({ toScreen({ p[i].x + t.y * half, p[i].y - t.x * half }), color });
@@ -138,7 +160,7 @@ void Renderer::strip(const Polyline& line, const Width& width, sf::Color color) 
 void Renderer::laneMarkings(const Highway& hw) {
     if (cam.scale < DETAIL_SCALE) return;
     const double period = 12, dash = 3, half = 0.15;
-    const sf::Color color = opt.segmentColors ? INK : PAPER;
+    const sf::Color color = opt.segmentColors && !opt.hills ? INK : PAPER;
     sf::VertexArray va(sf::Quads);
     const auto dashes = [&](double from, double to, double o) {
         for (double s = from; s + dash < to; s += period) {
@@ -154,7 +176,7 @@ void Renderer::laneMarkings(const Highway& hw) {
             dashes(sec.startS, sec.endS, (i - sec.lanes / 2.0) * hw.laneWidth);
 
     // Without colours, merge and exit lanes need a line to tell them from the highway.
-    if (!opt.segmentColors) {
+    if (!opt.segmentColors || opt.hills) {
         for (const auto& l : hw.lanes) {
             if (l.kind == LaneKind::Regular) continue;
             const double edge = hw.lanesAt(l.startS) * hw.laneWidth / 2;
@@ -164,34 +186,38 @@ void Renderer::laneMarkings(const Highway& hw) {
     out->draw(va);
 }
 
-void Renderer::drawCar(const Car& car) {
-    const Highway& hw = net.highways[car.highway];
-    const double offset = hw.laneOffset(car.lane, car.s);
-    // Placing both bumpers on the road turns the car smoothly through bends.
-    const sf::Vector2f front = toScreen(hw.line.at(car.s, offset));
-    const sf::Vector2f rear = toScreen(hw.line.at(car.s - car.length, offset));
-    const sf::Vector2f c = (front + rear) / 2.f;
-    if (!onScreen(c, 60)) return;
-
-    const Vec2 dir = hw.line.direction(car.s);
-    sf::Vector2f f = front - rear;
-    const float len = std::hypot(f.x, f.y);
-    f = len > 0.01f ? f / len : sf::Vector2f(static_cast<float>(dir.x), static_cast<float>(-dir.y));
-    const sf::Vector2f n(-f.y, f.x);
-    const float halfLength = static_cast<float>(car.length * cam.scale / 2);   // always real size
-    const float halfWidth = static_cast<float>(car.width * cam.scale / 2);
-    const float edge = std::min(1.5f, halfWidth * 0.25f);
-
+void Renderer::drawCars(const Simulation& sim) {
     sf::VertexArray va(sf::Quads);
-    const auto box = [&](float back, float ahead, float w, sf::Color color) {
-        va.append({ c + f * ahead + n * w, color });
-        va.append({ c + f * ahead - n * w, color });
-        va.append({ c + f * back - n * w, color });
-        va.append({ c + f * back + n * w, color });
-    };
-    box(-halfLength - edge, halfLength + edge, halfWidth + edge, INK);
-    box(-halfLength, halfLength, halfWidth, CAR);
-    box(halfLength * 0.2f, halfLength * 0.5f, halfWidth * 0.8f, INK);   // windscreen
+    for (const auto& cars : sim.traffic()) {
+        for (const Car& car : cars) {
+            const bool chosen = car.id == opt.selected;
+            const float halfLength = static_cast<float>(car.length * cam.scale / 2);   // always real size
+            const float halfWidth = static_cast<float>(car.width * cam.scale / 2);
+            if (halfLength < 0.25f && !chosen) continue;
+
+            // Placing both bumpers on the road turns the car smoothly through bends.
+            const sf::Vector2f front = toScreen(sim.position(car));
+            if (!onScreen(front, 80)) continue;
+            const sf::Vector2f rear = toScreen(sim.position(car, car.length));
+            const sf::Vector2f c = (front + rear) / 2.f;
+            sf::Vector2f f = front - rear;
+            const float len = std::hypot(f.x, f.y);
+            f = len > 1e-4f ? f / len : sf::Vector2f(0, -1);
+            const sf::Vector2f n(-f.y, f.x);
+
+            const auto box = [&](float back, float ahead, float w, sf::Color color) {
+                va.append({ c + f * ahead + n * w, color });
+                va.append({ c + f * ahead - n * w, color });
+                va.append({ c + f * back - n * w, color });
+                va.append({ c + f * back + n * w, color });
+            };
+            const float edge = std::min(1.5f, halfWidth * 0.25f);
+            if (chosen) box(-halfLength - 5, halfLength + 5, halfWidth + 5, CHOSEN);
+            box(-halfLength - edge, halfLength + edge, halfWidth + edge, INK);
+            box(-halfLength, halfLength, halfWidth, driverColor(car.driver.aggression));
+            box(halfLength * 0.2f, halfLength * 0.5f, halfWidth * 0.8f, INK);   // windscreen
+        }
+    }
     out->draw(va);
 }
 
@@ -233,7 +259,7 @@ void Renderer::text(const std::string& s, sf::Vector2f at, unsigned px, sf::Colo
 
 void Renderer::rampLabels() {
     std::vector<sf::FloatRect> taken {
-        { 0, 0, 250, legendHeight() + 10 }, { 0, size.y - 42, 330, 42 }   // legend, status bar
+        { 0, 0, 250, legendHeight() + 10 }, { 0, size.y - 42, size.x, 42 }   // legend, status bar
     };
     for (const auto& r : net.ramps) {
         const sf::Vector2f p = toScreen(r.line.at(r.line.length() / 2));
@@ -263,7 +289,7 @@ void Renderer::rampLabels() {
     }
 }
 
-float Renderer::legendHeight() const { return opt.segmentColors ? 262.f : 152.f; }
+float Renderer::legendHeight() const { return opt.hills ? 273.f : opt.segmentColors ? 317.f : 207.f; }
 
 void Renderer::legend() {
     sf::RectangleShape bg({ 240, legendHeight() });
@@ -275,30 +301,50 @@ void Renderer::legend() {
         : net.highways[0].name + " " + net.highways[0].direction + "bound";
     text(title, { 18, 14 }, 15, PAPER);
 
-    const std::pair<const char*, sf::Color> rows[] = {
-        { "Highway", HIGHWAY }, { "On-ramp", ON_RAMP }, { "Off-ramp", OFF_RAMP },
-        { "Merge lane", MERGE_LANE }, { "Exit lane", EXIT_LANE },
-    };
     float y = 42;
-    for (const auto& [name, color] : rows) {
-        if (!opt.segmentColors) break;
+    const auto row = [&](const char* name, sf::Color color) {
         sf::RectangleShape swatch({ 22, 10 });
         swatch.setPosition(18, y + 4);
         swatch.setFillColor(color);
         out->draw(swatch);
         text(name, { 50, y }, 13, PAPER);
         y += 22;
+    };
+    if (opt.hills) {
+        row("Uphill", UPHILL);
+        row("Flat", ASPHALT);
+        row("Downhill", DOWNHILL);
+    } else if (opt.segmentColors) {
+        row("Highway", HIGHWAY);
+        row("On-ramp", ON_RAMP);
+        row("Off-ramp", OFF_RAMP);
+        row("Merge lane", MERGE_LANE);
+        row("Exit lane", EXIT_LANE);
     }
-    text("A: direction arrows", { 18, y + 6 }, 12, PAPER);
-    text("Drag: pan   Wheel: zoom   F: fit", { 18, y + 26 }, 12, PAPER);
-    text("N: ramp numbers   C: colors", { 18, y + 46 }, 12, PAPER);
-    text("T: follow car", { 18, y + 66 }, 12, PAPER);
-    text("+ / -: speed up or slow time", { 18, y + 86 }, 12, PAPER);
+
+    text("Calm", { 18, y }, 12, PAPER);
+    sf::VertexArray bar(sf::TriangleStrip);
+    for (int i = 0; i <= 10; ++i) {
+        const float x = 54 + 90 * i / 10.f;
+        bar.append({ { x, y + 3 }, driverColor(i / 10.0) });
+        bar.append({ { x, y + 13 }, driverColor(i / 10.0) });
+    }
+    out->draw(bar);
+    text("Aggressive", { 152, y }, 12, PAPER);
+    y += 26;
+
+    for (const char* line : { "Drag: pan   Wheel: zoom   F: fit", "Click a car: select   T: follow",
+                              "[ / ]: earlier or later hour", "Up / Down: more or less traffic",
+                              "+ / -: speed up or slow time",
+                              "C: colors   G: hills   A: arrows", "N: ramp numbers" }) {
+        text(line, { 18, y }, 12, PAPER);
+        y += 19;
+    }
 }
 
 void Renderer::statusBar(const std::string& status) {
     if (status.empty()) return;
-    sf::RectangleShape bg({ 320, 28 });
+    sf::RectangleShape bg({ sf::Text(status, font, 13).getLocalBounds().width + 22, 28 });
     bg.setPosition(8, size.y - 36);
     bg.setFillColor(sf::Color(30, 35, 43, 235));
     out->draw(bg);
