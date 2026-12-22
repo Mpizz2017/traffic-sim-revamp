@@ -1,0 +1,39 @@
+{
+  "version": 2,
+  "generated": "2026-09-13T01:39:08.086Z",
+  "origin": {
+    "lat": 41.036915,
+    "lon": -73.675392
+  },
+  "laneWidth": 3.7,
+  "segments": [
+    {
+      "id": "hw_1",
+      "type": "highway",
+      "role": null,
+      "name": "Route 15",
+      "direction": "north",
+      "number": null,
+      "source": null,
+      "sourceId": null,
+      "lanes": 2,
+      "laneWidth": 3.7,
+      "nodes": [
+        {
+          "id": "n_1",
+          "tag": "start",
+          "ref": null,
+          "lat": 41.036915,
+          "lon": -73.675392
+        },
+        {
+          "id": "n_2",
+          "tag": "end",
+          "ref": null,
+          "lat": 41.0372589,
+          "lon": -73.6751814
+        }
+      ]
+    }
+  ]
+}

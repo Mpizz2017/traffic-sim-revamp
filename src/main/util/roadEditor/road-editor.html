@@ -1,0 +1,1333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Road centerline editor</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#12151a;--panel:#181c23;--raised:#1f242c;--line:#2b323c;--line-soft:#232932;
+  --fg:#dde3ea;--fg-dim:#8b95a3;--fg-faint:#616b78;--hl:#f2c14e;
+  --highway:#f2c14e;--onramp:#4fd1a5;--offramp:#6fa8ff;--merge:#ff7a59;--bad:#ff5f56;
+  --radius:5px;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:var(--bg);color:var(--fg);font-family:"IBM Plex Sans",system-ui,sans-serif;
+     font-size:13px;line-height:1.5;display:flex}
+button,select,input{font:inherit;color:inherit}
+.num{font-family:"IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+
+#work{flex:1;min-width:0;display:flex;position:relative}
+#map{flex:1 1 auto;min-width:0;background:#0c0e12;position:relative}
+#map.picking{cursor:crosshair}
+#map.selecting{cursor:default}
+.leaflet-container{background:#0c0e12;font-family:inherit}
+.leaflet-control-attribution{background:rgba(18,21,26,.82);color:var(--fg-faint);font-size:10px}
+.leaflet-control-attribution a{color:var(--fg-dim)}
+.leaflet-bar a{background:var(--raised);color:var(--fg);border-bottom-color:var(--line)}
+.leaflet-bar a:hover{background:#28303a}
+
+#divider{flex:none;width:7px;background:var(--line);cursor:col-resize;
+         border-left:1px solid #0f1216;border-right:1px solid #0f1216}
+#divider:hover,#divider.dragging{background:var(--hl)}
+
+#stage{flex:0 0 480px;min-width:0;display:flex;flex-direction:column;background:#0e1116}
+body.no-stage #divider,body.no-stage #stage{display:none}
+.stage-bar{flex:none;display:flex;align-items:center;gap:8px;padding:9px 13px;
+           border-bottom:1px solid var(--line);background:var(--panel)}
+.stage-bar h2{margin:0;font-size:12px;font-weight:500;color:var(--fg-dim);flex:1}
+.mini{background:var(--raised);border:1px solid var(--line);border-radius:4px;
+      padding:4px 9px;font-size:11.5px;cursor:pointer}
+.mini:hover{background:#28303a}
+.mini[aria-pressed="true"]{border-color:var(--hl);color:var(--hl)}
+#stageWrap{flex:1;min-height:0;position:relative}
+#stageCanvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+#stageCanvas.free{cursor:grab}
+#stageCanvas.free.panning{cursor:grabbing}
+#stageNote{position:absolute;left:12px;bottom:10px;color:var(--fg-faint);font-size:11px;
+           pointer-events:none;text-shadow:0 1px 3px #0e1116}
+
+#rail{width:352px;flex:none;background:var(--panel);border-left:1px solid var(--line);
+      display:flex;flex-direction:column;overflow:hidden}
+.sect{border-bottom:1px solid var(--line-soft);padding:14px 16px}
+.sect h2{margin:0 0 10px;font-size:12px;font-weight:500;color:var(--fg-dim)}
+.sect.grow{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+
+.tools{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.tool{display:flex;align-items:center;gap:9px;background:var(--raised);
+      border:1px solid var(--line);border-radius:var(--radius);padding:9px 10px;
+      cursor:pointer;text-align:left;transition:border-color .12s,background .12s}
+.tool:hover{background:#242b34}
+.tool[aria-pressed="true"]{border-color:var(--tint);background:#242b34}
+.tool .bar{width:3px;height:20px;border-radius:2px;background:var(--tint);flex:none}
+.tool .lab{flex:1;min-width:0}
+.tool .lab b{display:block;font-weight:400;font-size:12.5px}
+.tool .key{color:var(--fg-faint);font-size:11px}
+.tool:focus-visible,.btn:focus-visible,.mini:focus-visible,select:focus-visible,input:focus-visible,.row:focus-visible{outline:2px solid var(--hl);outline-offset:1px}
+
+.field{display:grid;grid-template-columns:108px 1fr;align-items:center;gap:8px;margin-bottom:7px}
+.field label{color:var(--fg-dim);font-size:12px}
+.field select,.field input{background:var(--raised);border:1px solid var(--line);
+      border-radius:4px;padding:5px 7px;width:100%;font-size:12.5px}
+.empty{color:var(--fg-faint);font-size:12px;padding:2px 0 4px}
+.flag{display:flex;gap:8px;align-items:flex-start;margin-top:10px;border-left:2px solid var(--bad);
+      background:rgba(255,95,86,.08);padding:7px 10px;font-size:12px;color:#ffb3ad}
+
+.list{overflow-y:auto;margin:0 -6px;flex:1;min-height:0}
+.row{display:flex;align-items:center;gap:9px;width:100%;background:none;border:0;
+     border-radius:4px;padding:6px;cursor:pointer;text-align:left}
+.row:hover{background:var(--raised)}
+.row[aria-current="true"]{background:#252d38}
+.row .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--tint)}
+.row .id{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.row .meta{color:var(--fg-faint);font-size:11px}
+.row .warn{color:var(--bad);font-size:12px}
+
+.foot{padding:12px 16px;display:flex;gap:7px;border-top:1px solid var(--line)}
+.btn{flex:1;background:var(--raised);border:1px solid var(--line);border-radius:var(--radius);
+     padding:8px 10px;cursor:pointer;font-size:12.5px;transition:background .12s}
+.btn:hover{background:#28303a}
+.btn.primary{background:var(--hl);border-color:var(--hl);color:#20180a;font-weight:500}
+.btn.primary:hover{background:#f6cd6c}
+
+#status{position:absolute;left:14px;bottom:14px;z-index:600;background:rgba(18,21,26,.93);
+        border:1px solid var(--line);border-left:3px solid var(--tint,#6b7684);
+        border-radius:var(--radius);padding:9px 13px;max-width:400px;backdrop-filter:blur(6px)}
+#status .mode{font-size:12.5px}
+#status .mode b{font-weight:500;color:var(--tint,#dde3ea)}
+#status .hint{color:var(--fg-dim);font-size:11.5px;margin-top:2px}
+#status .count{color:var(--fg-faint)}
+
+#toast{position:fixed;left:50%;transform:translateX(-50%);top:16px;z-index:900;
+       background:rgba(18,21,26,.95);border:1px solid var(--line);border-radius:var(--radius);
+       padding:8px 14px;font-size:12.5px;opacity:0;pointer-events:none;transition:opacity .18s}
+#toast.on{opacity:1}
+#toast.bad{border-color:var(--bad);color:#ffb3ad}
+
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<div id="work">
+  <div id="map"></div>
+  <div id="status" aria-live="polite">
+    <div class="mode">Mode: <b id="stMode">Select</b> <span class="count" id="stCount"></span></div>
+    <div class="hint" id="stHint">Press 1–4 to pick a road type, or V to select and edit.</div>
+  </div>
+
+  <div id="divider" role="separator" aria-orientation="vertical" title="Drag to resize"></div>
+
+  <div id="stage">
+    <div class="stage-bar">
+      <h2>Generated lanes</h2>
+      <button class="mini" id="btnFollow" type="button" aria-pressed="true">Follow map</button>
+      <button class="mini" id="btnFit" type="button">Fit</button>
+      <button class="mini" id="btnArrows" type="button" aria-pressed="true">Arrows</button>
+    </div>
+    <div id="stageWrap">
+      <canvas id="stageCanvas"></canvas>
+      <div id="stageNote"></div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" role="status"></div>
+
+<aside id="rail">
+  <div class="sect">
+    <h2>Draw</h2>
+    <div class="tools" id="tools"></div>
+    <div class="field" style="margin:11px 0 0">
+      <label for="hwName">Highway name</label>
+      <input type="text" id="hwName" placeholder="I-95" autocomplete="off">
+    </div>
+    <div class="field" style="margin:0">
+      <label for="hwDirection">Direction</label>
+      <select id="hwDirection">
+        <option value="north">north</option><option value="south">south</option>
+        <option value="east">east</option><option value="west">west</option>
+      </select>
+    </div>
+    <div class="field" style="margin:0">
+      <label for="draftLanes">Lanes to draw</label>
+      <input type="number" id="draftLanes" min="1" max="8" value="2">
+    </div>
+    <div class="field" style="margin:0">
+      <label for="globalWidth">Lane width</label>
+      <input type="number" id="globalWidth" min="1.5" max="6" step="0.1" value="3.7">
+    </div>
+  </div>
+  <div class="sect"><h2>Selected segment</h2><div id="inspector"></div></div>
+  <div class="sect grow"><h2>Segments</h2><div class="list" id="list"></div></div>
+  <div class="foot">
+    <button class="btn" id="btnImport" type="button">Load JSON</button>
+    <button class="btn primary" id="btnExport" type="button">Export JSON</button>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+  </div>
+</aside>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+
+/* ===================== constants ===================== */
+
+const DEFAULT_LANE_WIDTH = 3.7;
+const SNAP_PX    = 14;
+const LINK_M     = 35;   // ground metres, so the reach is the same at every zoom
+const GREENWICH  = [41.0262, -73.6282];
+
+const TYPES = {
+  highway: { label:"Highway",  key:"1", tint:"var(--highway)", raw:"#f2c14e", prefix:"hw",    fixed:0, lanes:2 },
+  onramp:  { label:"On-ramp",  key:"2", tint:"var(--onramp)",  raw:"#4fd1a5", prefix:"onr",   fixed:0, lanes:1 },
+  offramp: { label:"Off-ramp", key:"3", tint:"var(--offramp)", raw:"#6fa8ff", prefix:"offr",  fixed:0, lanes:1 },
+  merge:   { label:"Merge",    key:"4", tint:"var(--merge)",   raw:"#ff7a59", prefix:"merge", fixed:3, lanes:1 }
+};
+
+const HINTS = {
+  select:  "Drag a node to move it. Click a hollow midpoint to add one, Alt-click a node to remove it.",
+  highway: "Click along the centre stripe of the through lanes. Enter or double-click to finish.",
+  onramp:  "Click down the middle of the ramp. Finish on the node where the merge lane starts.",
+  offramp: "Click down the middle of the ramp, starting at the diverge.",
+  merge:   "Three clicks in the direction of travel. Add bend nodes afterwards in Select mode."
+};
+
+// Which end of a merge zone carries the highway reference.
+// A converging zone (on-ramp) dies into the highway, so it is the last node.
+// A diverging zone (off-ramp) is born on the highway, so it is the first node.
+const ZONE_TAGS = ["start", "taper", "end"];
+
+// The three stations are identified by tag, so shape nodes can be inserted
+// between them without changing which node means what.
+const zoneLabel = (s, tag) => (s.role === "diverge"
+  ? { start:"diverge point", taper:"taper end",   end:"ramp start" }
+  : { start:"merge start",   taper:"taper start", end:"merge end"  })[tag] || "shape point";
+
+const tagIndex = (s, tag) => s.nodes.findIndex(n => n.tag === tag);
+const refTag   = s => s.role === "diverge" ? "start" : "end";
+const refIndex = s => tagIndex(s, refTag(s));
+
+/* ===================== state ===================== */
+
+const state = {
+  segments: [], mode:"select", selected:null, draft:null,
+  cursor:null, snapTarget:null, hoverNode:null,
+  counters:{ highway:1, onramp:1, offramp:1, merge:1 },
+  nodeSeq:1, undo:[], redo:[],
+  showArrows:true, follow:true,
+  laneWidth: DEFAULT_LANE_WIDTH,
+  draftLanes: 2,
+  laneMemory: { highway:2, onramp:1, offramp:1, merge:1 },
+  highwayDefaults: { name:"", direction:"north" }
+};
+
+const esc = v => String(v ?? "").replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");
+
+const widthOf = s => (s && s.laneWidth) || state.laneWidth;
+
+const view = { scale:1.2, ox:240, oy:240 };
+
+const nextSegId  = t => `${TYPES[t].prefix}_${state.counters[t]++}`;
+const nextNodeId = () => `n_${state.nodeSeq++}`;
+const seg        = id => state.segments.find(s => s.id === id) || null;
+
+function allNodes() {
+  const out = [];
+  for (const s of state.segments) for (const n of s.nodes) out.push({ node:n, seg:s });
+  return out;
+}
+
+/* ===================== map ===================== */
+
+const map = L.map("map", { zoomControl:true, doubleClickZoom:false }).setView(GREENWICH, 16);
+
+L.tileLayer(
+  "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+  { maxZoom:21, maxNativeZoom:19, attribution:"Imagery &copy; Esri, Maxar, Earthstar Geographics" }
+).addTo(map);
+
+const gBody  = L.layerGroup().addTo(map);   // road bounds polygons
+const gLine  = L.layerGroup().addTo(map);   // reference lines
+const gLink  = L.layerGroup().addTo(map);   // merge -> highway refs
+const gNode  = L.layerGroup().addTo(map);   // node handles
+const gDraft = L.layerGroup().addTo(map);   // in-progress segment, redrawn on mousemove
+
+/* ===================== geometry ===================== */
+
+function originOf() {
+  const first = state.segments.find(s => s.nodes.length);
+  return first ? { lat:first.nodes[0].lat, lng:first.nodes[0].lng }
+               : { lat:GREENWICH[0], lng:GREENWICH[1] };
+}
+
+function toLocal(node, origin) {
+  const k = Math.cos(origin.lat * Math.PI / 180);
+  return { x:(node.lng - origin.lng) * k * 111320, y:(node.lat - origin.lat) * 110540 };
+}
+
+function toLatLng(p, origin) {
+  const k = Math.cos(origin.lat * Math.PI / 180);
+  return [ origin.lat + p.y / 110540, origin.lng + p.x / (k * 111320) ];
+}
+
+function offsetPolyline(pts, dist) {
+  if (pts.length < 2) return pts.slice();
+  const out = [];
+  for (let i = 0; i < pts.length; i++) {
+    const prev = pts[Math.max(0, i - 1)];
+    const next = pts[Math.min(pts.length - 1, i + 1)];
+    let tx = next.x - prev.x, ty = next.y - prev.y;
+    const len = Math.hypot(tx, ty) || 1;
+    tx /= len; ty /= len;
+    out.push({ x:pts[i].x + ty * dist, y:pts[i].y - tx * dist });
+  }
+  return out;
+}
+
+function laneCenterlines(nodes, lanes, origin, width) {
+  const w = width || state.laneWidth;
+  const ref = nodes.map(n => toLocal(n, origin));
+  if (ref.length < 2) return [];
+  const out = [];
+  for (let i = 0; i < lanes; i++) out.push(offsetPolyline(ref, (i - (lanes - 1) / 2) * w));
+  return out;
+}
+
+// Left and right pavement edges, as lat/lng rings.
+function roadEdges(nodes, lanes, origin, width) {
+  const ref = nodes.map(n => toLocal(n, origin));
+  if (ref.length < 2) return null;
+  const half = lanes * (width || state.laneWidth) / 2;
+  const left  = offsetPolyline(ref, -half).map(p => toLatLng(p, origin));
+  const right = offsetPolyline(ref,  half).map(p => toLatLng(p, origin));
+  return { left, right, ring: left.concat(right.slice().reverse()) };
+}
+
+/* ===================== validation ===================== */
+
+function problemWith(s) {
+  if (s.nodes.length < 2) return "Needs at least two nodes.";
+  if (s.type === "merge") {
+    if (s.nodes.length < 3) return "A merge zone needs its three stations.";
+    for (const t of ZONE_TAGS)
+      if (tagIndex(s, t) < 0) return `This zone has lost its ${zoneLabel(s, t)} node.`;
+    if (tagIndex(s, "start") > tagIndex(s, "taper") || tagIndex(s, "taper") > tagIndex(s, "end"))
+      return "The three stations are out of order along the segment.";
+    if (!s.nodes[refIndex(s)].ref)
+      return `The ${zoneLabel(s, refTag(s))} node isn't linked to a highway node. Drag it near the highway centerline, or flip the zone if you drew the other kind.`;
+  }
+  if (s.type === "highway" && !s.name)
+    return "Give this highway a name so its segments can be grouped into one road.";
+  if ((s.type === "onramp" || s.type === "offramp") && !s.source)
+    return "Set what this ramp connects to, so the parser knows whether to keep or kill the vehicle.";
+  return null;
+}
+
+/* ===================== undo ===================== */
+
+const snapshot = () =>
+  JSON.stringify({ segments:state.segments, counters:state.counters,
+                   nodeSeq:state.nodeSeq, laneWidth:state.laneWidth });
+
+function commit() {
+  state.undo.push(snapshot());
+  if (state.undo.length > 120) state.undo.shift();
+  state.redo.length = 0;
+}
+function restore(json) {
+  const d = JSON.parse(json);
+  state.segments = d.segments; state.counters = d.counters; state.nodeSeq = d.nodeSeq;
+  if (d.laneWidth) {
+    state.laneWidth = d.laneWidth;
+    document.getElementById("globalWidth").value = d.laneWidth;
+  }
+  if (!seg(state.selected)) state.selected = null;
+  render();
+}
+function undo() { if (state.undo.length) { state.redo.push(snapshot()); restore(state.undo.pop()); } }
+function redo() { if (state.redo.length) { state.undo.push(snapshot()); restore(state.redo.pop()); } }
+
+/* ===================== drafting ===================== */
+
+function setMode(mode) {
+  if (state.draft) { state.draft = null; state.cursor = null; state.snapTarget = null; }
+  state.mode = mode;
+  state.draftLanes = TYPES[mode] ? state.laneMemory[mode] : state.draftLanes;
+  const input = document.getElementById("draftLanes");
+  if (input) input.value = state.draftLanes;
+  const el = document.getElementById("map");
+  el.classList.toggle("selecting", mode === "select");
+  el.classList.toggle("picking",   mode !== "select");
+  render();
+}
+
+function draftLanes() { return state.draft ? TYPES[state.draft.type].lanes : 1; }
+
+function placeNode(latlng) {
+  if (!state.draft) state.draft = { type:state.mode, nodes:[] };
+  const snapped = findSnap(latlng);
+  state.draft.nodes.push(snapped
+    ? { id:snapped.node.id, lat:snapped.node.lat, lng:snapped.node.lng }
+    : { id:nextNodeId(), lat:latlng.lat, lng:latlng.lng });
+
+  const fixed = TYPES[state.draft.type].fixed;
+  if (fixed && state.draft.nodes.length === fixed) finishDraft();
+  else { renderDraft(); renderStatus(); }
+}
+
+function findSnap(latlng) {
+  const p = map.latLngToContainerPoint(latlng);
+  let best = null, bestD = SNAP_PX;
+  for (const e of allNodes()) {
+    const d = p.distanceTo(map.latLngToContainerPoint([e.node.lat, e.node.lng]));
+    if (d < bestD) { bestD = d; best = e; }
+  }
+  return best;
+}
+
+function findHighwayNode(latlng, radiusM) {
+  let best = null, bestD = radiusM;
+  for (const e of allNodes()) {
+    if (e.seg.type !== "highway") continue;
+    const d = map.distance(latlng, L.latLng(e.node.lat, e.node.lng));
+    if (d < bestD) { bestD = d; best = e.node; }
+  }
+  return best;
+}
+
+function nearestHighwayDist(n) {
+  let best = Infinity;
+  for (const e of allNodes()) {
+    if (e.seg.type !== "highway") continue;
+    best = Math.min(best, map.distance(L.latLng(n.lat, n.lng), L.latLng(e.node.lat, e.node.lng)));
+  }
+  return best;
+}
+
+// Guess whether a zone converges or diverges. The end that already shares a node
+// with a ramp is the ramp end, so the other end is the one that meets the highway.
+function detectRole(s) {
+  const idsOf = type => new Set(state.segments.filter(x => x.type === type && x !== s)
+    .flatMap(x => x.nodes.map(n => n.id)));
+  const first = s.nodes[0], last = s.nodes[s.nodes.length - 1];
+  if (idsOf("onramp").has(first.id)) return "merge";
+  if (idsOf("offramp").has(last.id)) return "diverge";
+  return nearestHighwayDist(first) < nearestHighwayDist(last) ? "diverge" : "merge";
+}
+
+// Move the highway reference to whichever end the current role says owns it.
+function relinkZone(s, quiet) {
+  for (const n of s.nodes) delete n.ref;
+  const n = s.nodes[refIndex(s)];
+  const t = findHighwayNode(L.latLng(n.lat, n.lng), LINK_M);
+  if (t) { n.ref = t.id; if (!quiet) toast(`${zoneLabel(s, refTag(s))} linked to ${t.id}.`); }
+  else if (!quiet) {
+    const d = nearestHighwayDist(n);
+    toast(Number.isFinite(d)
+      ? `Nearest highway node is ${Math.round(d)} m away — reach is ${LINK_M} m. Add a node there, or drag this one closer.`
+      : "No highway drawn yet, so there's nothing to link to.", true);
+  }
+  return !!t;
+}
+
+function reverseSegment(s) {
+  commit();
+  s.nodes.reverse();
+  if (s.type === "merge") {
+    // travelling the other way swaps which station is first
+    for (const n of s.nodes) {
+      if (n.tag === "start") n.tag = "end";
+      else if (n.tag === "end") n.tag = "start";
+    }
+    relinkZone(s, true);
+  }
+  render();
+  toast(`${s.id} now runs the other way.`);
+}
+
+function finishDraft() {
+  const d = state.draft;
+  if (!d) return;
+  if (d.nodes.length < 2) {
+    state.draft = null; state.cursor = null;
+    render(); toast("Need at least two nodes.", true);
+    return;
+  }
+
+  commit();
+  const s = { id:nextSegId(d.type), type:d.type, lanes:state.draftLanes, nodes:d.nodes };
+  if (d.type === "highway") {
+    s.name = state.highwayDefaults.name || null;
+    s.direction = state.highwayDefaults.direction;
+  }
+  if (d.type === "onramp" || d.type === "offramp") { s.number = null; s.source = null; s.sourceId = null; }
+
+  state.segments.push(s);
+  state.draft = null; state.cursor = null; state.snapTarget = null;
+
+  if (s.type === "merge") {
+    s.nodes.forEach((n, i) => { n.tag = ZONE_TAGS[i]; });
+    s.role = detectRole(s);
+    relinkZone(s);
+  }
+
+  state.selected = s.id;
+  setMode("select");
+}
+
+/* ===================== map interaction ===================== */
+
+map.on("click", e => {
+  if (state.mode === "select") { state.selected = null; render(); return; }
+  placeNode(e.latlng);
+});
+
+map.on("mousemove", e => {
+  if (state.mode === "select") return;
+  state.cursor = e.latlng;
+  const snapped = findSnap(e.latlng);
+  state.snapTarget = snapped ? snapped.node.id : null;
+  scheduleDraft();
+});
+
+map.on("dblclick", () => { if (state.draft && !TYPES[state.draft.type].fixed) finishDraft(); });
+map.on("move zoom", syncStage);
+map.on("moveend zoomend", () => drawStage());
+
+let draftPending = false;
+function scheduleDraft() {
+  if (draftPending) return;
+  draftPending = true;
+  requestAnimationFrame(() => { draftPending = false; renderDraft(); drawStage(); });
+}
+
+/* ===================== render: committed geometry ===================== */
+
+function render() {
+  gBody.clearLayers(); gLine.clearLayers(); gLink.clearLayers(); gNode.clearLayers();
+  const origin = originOf();
+
+  for (const s of state.segments) {
+    const pts = s.nodes.map(n => [n.lat, n.lng]);
+    const isSel = s.id === state.selected;
+    const colour = problemWith(s) ? "#ff5f56" : TYPES[s.type].raw;
+
+    if (pts.length >= 2) {
+      const e = roadEdges(s.nodes, s.lanes, origin, widthOf(s));
+      if (e) {
+        L.polygon(e.ring, {
+          color:colour, weight:isSel ? 1.4 : 1, opacity:isSel ? .85 : .5,
+          fillColor:colour, fillOpacity:isSel ? .2 : .12, interactive:false
+        }).addTo(gBody);
+      }
+      L.polyline(pts, {
+        color:colour, weight:isSel ? 4 : 2.5, opacity:1,
+        dashArray: s.type === "merge" ? "9 5" : null
+      }).addTo(gLine).on("click", ev => { L.DomEvent.stop(ev); selectSegment(s.id); });
+    }
+
+    if (s.type === "merge" && s.nodes[refIndex(s)] && s.nodes[refIndex(s)].ref) {
+      const rn = s.nodes[refIndex(s)];
+      const t = allNodes().find(x => x.node.id === rn.ref);
+      if (t) L.polyline([[rn.lat, rn.lng], [t.node.lat, t.node.lng]],
+        { color:"#ff7a59", weight:1.5, opacity:.85, dashArray:"4 4", interactive:false }).addTo(gLink);
+    }
+
+    s.nodes.forEach((n, i) => addNodeHandle(s, i, n, colour, isSel));
+    if (isSel && state.mode === "select") addInsertHandles(s, colour);
+  }
+
+  renderDraft();
+  renderTools(); renderStatus(); renderInspector(); renderList(); drawStage();
+}
+
+function addNodeHandle(s, i, n, colour, isSel) {
+  const base   = isSel ? 5.5 : 4;
+  const marker = L.circleMarker([n.lat, n.lng], {
+    radius: base, color:"#12151a", weight:1.5, fillColor:colour, fillOpacity:1, bubblingMouseEvents:false
+  }).addTo(gNode);
+
+  marker.bindTooltip(nodeLabel(s, i), { direction:"top", offset:[0,-7], opacity:.94 });
+
+  marker.on("mouseover", () => {
+    state.hoverNode = n.id;
+    marker.setStyle({ radius:base + 2.5, color:"#ffffff", weight:2 });
+    marker.bringToFront();
+    drawStage();
+  });
+  marker.on("mouseout", () => {
+    if (state.hoverNode === n.id) state.hoverNode = null;
+    marker.setStyle({ radius:base, color:"#12151a", weight:1.5 });
+    drawStage();
+  });
+
+  marker.on("mousedown", () => { if (state.mode === "select") beginDrag(s, i); });
+
+  // In a draw mode, clicking an existing node must still place a node there —
+  // marker clicks don't reach the map's own click handler.
+  marker.on("click", ev => {
+    L.DomEvent.stop(ev);
+    if (state.mode !== "select") { placeNode(L.latLng(n.lat, n.lng)); return; }
+    if (ev.originalEvent && (ev.originalEvent.altKey || ev.originalEvent.metaKey)) { removeNode(s, i); return; }
+    selectSegment(s.id);
+  });
+}
+
+// Hollow handle at the midpoint of every edge of the selected segment.
+// Clicking one splices a node in at that index, so order is preserved by construction.
+function addInsertHandles(s, colour) {
+  for (let i = 0; i < s.nodes.length - 1; i++) {
+    const a = s.nodes[i], b = s.nodes[i + 1];
+    const mid = [(a.lat + b.lat) / 2, (a.lng + b.lng) / 2];
+    const h = L.circleMarker(mid, {
+      radius:4, color:colour, weight:1.4, opacity:.85,
+      fillColor:"#12151a", fillOpacity:.5, bubblingMouseEvents:false
+    }).addTo(gNode);
+
+    h.bindTooltip("Add a node here", { direction:"top", offset:[0,-7], opacity:.94 });
+    h.on("mouseover", () => h.setStyle({ radius:6.5, color:"#ffffff", weight:2, fillOpacity:.9 }));
+    h.on("mouseout",  () => h.setStyle({ radius:4, color:colour, weight:1.4, fillOpacity:.5 }));
+    h.on("click", ev => {
+      L.DomEvent.stop(ev);
+      commit();
+      s.nodes.splice(i + 1, 0, { id:nextNodeId(), lat:mid[0], lng:mid[1] });
+      render();
+      toast("Node added — drag it to bend the segment.");
+    });
+  }
+}
+
+const isStation = (s, n) => s.type === "merge" && ZONE_TAGS.includes(n.tag);
+
+function removeNode(s, i) {
+  const n = s.nodes[i];
+  if (isStation(s, n)) { toast(`The ${zoneLabel(s, n.tag)} node can't be removed — the parser needs that station.`, true); return; }
+  const floor = s.type === "merge" ? 3 : 2;
+  if (s.nodes.length <= floor) { toast(`${s.id} is already down to its minimum nodes.`, true); return; }
+  commit();
+  s.nodes.splice(i, 1);
+  render();
+  toast(`${n.id} removed.`);
+}
+
+function nodeLabel(s, i) {
+  const n = s.nodes[i];
+  if (s.type === "merge") return (n.tag ? zoneLabel(s, n.tag) : "shape point") + ` · ${n.id}`;
+  if (i === 0) return `start · ${n.id}`;
+  if (i === s.nodes.length - 1) return `end · ${n.id}`;
+  return `${n.id} · ${s.id}`;
+}
+
+/* ===================== render: draft ===================== */
+
+function renderDraft() {
+  gDraft.clearLayers();
+  const d = state.draft;
+  const origin = originOf();
+
+  // highlight whichever existing node the cursor would snap to
+  if (state.snapTarget) {
+    const t = allNodes().find(x => x.node.id === state.snapTarget);
+    if (t) {
+      L.circleMarker([t.node.lat, t.node.lng], {
+        radius:9, color:"#ffffff", weight:2, opacity:.95,
+        fillColor:"#ffffff", fillOpacity:.14, interactive:false
+      }).addTo(gDraft);
+    }
+  }
+
+  if (!d) return;
+
+  const colour = TYPES[d.type].raw;
+  const chain  = d.nodes.slice();
+  if (state.cursor && (!TYPES[d.type].fixed || chain.length < TYPES[d.type].fixed)) {
+    chain.push({ lat:state.cursor.lat, lng:state.cursor.lng });
+  }
+
+  if (chain.length >= 2) {
+    const e = roadEdges(chain, state.draftLanes, origin, state.laneWidth);
+    if (e) {
+      L.polygon(e.ring, {
+        color:colour, weight:1.2, opacity:.75, dashArray:"5 4",
+        fillColor:colour, fillOpacity:.14, interactive:false
+      }).addTo(gDraft);
+    }
+    L.polyline(chain.map(n => [n.lat, n.lng]),
+      { color:colour, weight:2.5, opacity:.95, dashArray:"7 5", interactive:false }).addTo(gDraft);
+  }
+
+  for (const n of d.nodes) {
+    L.circleMarker([n.lat, n.lng], {
+      radius:4.5, color:"#12151a", weight:1.5, fillColor:colour, fillOpacity:1, interactive:false
+    }).addTo(gDraft);
+  }
+}
+
+function selectSegment(id) {
+  if (state.mode !== "select") setMode("select");
+  state.selected = id;
+  render();
+}
+
+/* ---- node dragging ---- */
+let drag = null;
+function beginDrag(s, idx) {
+  drag = { s, idx, moved:false };
+  map.dragging.disable();
+  map.on("mousemove", onDrag);
+  map.once("mouseup", endDrag);
+}
+function onDrag(e) {
+  if (!drag) return;
+  if (!drag.moved) { commit(); drag.moved = true; }
+  drag.s.nodes[drag.idx].lat = e.latlng.lat;
+  drag.s.nodes[drag.idx].lng = e.latlng.lng;
+  render();
+}
+function endDrag() {
+  if (!drag) return;
+  const { s, idx, moved } = drag;
+  map.off("mousemove", onDrag);
+  map.dragging.enable();
+  drag = null;
+  if (moved && s.type === "merge" && idx === refIndex(s)) {
+    const was = s.nodes[idx].ref;
+    const ok = relinkZone(s, true);
+    if (ok && s.nodes[idx].ref !== was) toast(`${zoneLabel(s, refTag(s))} linked to ${s.nodes[idx].ref}.`);
+    if (!ok && was) toast("That end is unlinked — no highway node in range.", true);
+  }
+  render();
+}
+
+/* ===================== canvas stage ===================== */
+
+const cv  = document.getElementById("stageCanvas");
+const ctx = cv.getContext("2d");
+
+const SX = x => x * view.scale + view.ox;
+const SY = y => view.oy - y * view.scale;
+
+// Lock the canvas camera to the map's: same centre, same metres-per-pixel.
+function syncStage() {
+  if (!state.follow || document.body.classList.contains("no-stage")) return;
+  const c = map.getCenter();
+  const mpp = 156543.03392 * Math.cos(c.lat * Math.PI / 180) / Math.pow(2, map.getZoom());
+  const origin = originOf();
+  const p = toLocal({ lat:c.lat, lng:c.lng }, origin);
+  view.scale = 1 / mpp;
+  view.ox = cv.clientWidth  / 2 - p.x * view.scale;
+  view.oy = cv.clientHeight / 2 + p.y * view.scale;
+  drawStage();
+}
+
+function stageBounds() {
+  const origin = originOf();
+  let b = null;
+  const add = p => {
+    if (!b) b = { minX:p.x, maxX:p.x, minY:p.y, maxY:p.y };
+    else {
+      if (p.x < b.minX) b.minX = p.x; if (p.x > b.maxX) b.maxX = p.x;
+      if (p.y < b.minY) b.minY = p.y; if (p.y > b.maxY) b.maxY = p.y;
+    }
+  };
+  for (const s of state.segments) {
+    if (s.nodes.length < 2) continue;
+    for (const l of laneCenterlines(s.nodes, s.lanes, origin, widthOf(s))) for (const p of l) add(p);
+  }
+  return b;
+}
+
+function fitStage() {
+  if (state.follow) {
+    const all = state.segments.flatMap(s => s.nodes);
+    if (all.length) map.fitBounds(L.latLngBounds(all.map(n => [n.lat, n.lng])).pad(.25));
+    return;
+  }
+  const b = stageBounds();
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!b || !w || !h) return;
+  const pad = 26;
+  view.scale = Math.min((w - pad * 2) / Math.max(1, b.maxX - b.minX),
+                        (h - pad * 2) / Math.max(1, b.maxY - b.minY));
+  view.ox = w / 2 - ((b.minX + b.maxX) / 2) * view.scale;
+  view.oy = h / 2 + ((b.minY + b.maxY) / 2) * view.scale;
+  drawStage();
+}
+
+function chevrons(pts) {
+  const out = [];
+  const step = 52;
+  let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const ax = SX(pts[i-1].x), ay = SY(pts[i-1].y);
+    const bx = SX(pts[i].x),   by = SY(pts[i].y);
+    const len = Math.hypot(bx - ax, by - ay);
+    if (len < 0.001) continue;
+    let d = step - acc;
+    while (d < len) {
+      const t = d / len;
+      out.push({ x:ax + (bx - ax) * t, y:ay + (by - ay) * t, a:Math.atan2(by - ay, bx - ax) });
+      d += step;
+    }
+    acc = (acc + len) % step;
+  }
+  return out;
+}
+
+function strokePath(pts) {
+  ctx.beginPath();
+  pts.forEach((p, i) => i ? ctx.lineTo(SX(p.x), SY(p.y)) : ctx.moveTo(SX(p.x), SY(p.y)));
+  ctx.stroke();
+}
+
+function paintSegment(nodes, lanes, colour, origin, opts) {
+  const ref = nodes.map(n => toLocal(n, origin));
+  if (ref.length < 2) return 0;
+
+  // pavement edges
+  const width = opts.width || state.laneWidth;
+  const half = lanes * width / 2;
+  ctx.strokeStyle = colour; ctx.globalAlpha = .3; ctx.lineWidth = 1;
+  ctx.setLineDash(opts.dashed ? [5, 4] : []);
+  strokePath(offsetPolyline(ref, -half));
+  strokePath(offsetPolyline(ref,  half));
+
+  // reference line
+  ctx.globalAlpha = .26; ctx.setLineDash([4, 4]);
+  strokePath(ref);
+  ctx.setLineDash([]);
+
+  // lane centerlines
+  const lanesPts = laneCenterlines(nodes, lanes, origin, width);
+  ctx.globalAlpha = opts.selected ? 1 : (opts.draft ? .9 : .82);
+  ctx.lineWidth = opts.selected ? 2.2 : 1.4;
+  ctx.lineJoin = "round"; ctx.lineCap = "round";
+  if (opts.draft) ctx.setLineDash([7, 5]);
+  for (const l of lanesPts) strokePath(l);
+  ctx.setLineDash([]);
+
+  if (state.showArrows && !opts.draft) {
+    ctx.globalAlpha = opts.selected ? .95 : .6;
+    ctx.lineWidth = 1.2;
+    for (const l of lanesPts) for (const c of chevrons(l)) {
+      ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.a);
+      ctx.beginPath(); ctx.moveTo(-3.5, -3); ctx.lineTo(1.5, 0); ctx.lineTo(-3.5, 3); ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  ctx.globalAlpha = 1; ctx.fillStyle = colour;
+  nodes.forEach((n, i) => {
+    const p = ref[i];
+    const hot = n.id && (n.id === state.hoverNode || n.id === state.snapTarget);
+    ctx.beginPath(); ctx.arc(SX(p.x), SY(p.y), hot ? 5 : (opts.selected ? 3 : 2.2), 0, Math.PI * 2); ctx.fill();
+    if (hot) {
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(SX(p.x), SY(p.y), 8, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = colour;
+    }
+  });
+
+  return lanesPts.length;
+}
+
+function drawStage() {
+  if (document.body.classList.contains("no-stage")) return;
+
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w || !h) return;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const origin = originOf();
+  const drawable = state.segments.filter(s => s.nodes.length >= 2);
+  const note = document.getElementById("stageNote");
+
+  if (!drawable.length && !state.draft) {
+    ctx.fillStyle = "#4a535f";
+    ctx.font = '12.5px "IBM Plex Sans", sans-serif';
+    ctx.fillText("Draw a segment on the map and its lanes appear here.", 14, 26);
+    note.textContent = "";
+    return;
+  }
+
+  let laneCount = 0;
+  for (const s of drawable) {
+    const colour = problemWith(s) ? "#ff5f56" : TYPES[s.type].raw;
+    laneCount += paintSegment(s.nodes, s.lanes, colour, origin, { selected:s.id === state.selected, width:widthOf(s) });
+
+    if (s.type === "merge" && s.nodes[refIndex(s)] && s.nodes[refIndex(s)].ref) {
+      const t = allNodes().find(x => x.node.id === s.nodes[refIndex(s)].ref);
+      if (t) {
+        const a = toLocal(s.nodes[refIndex(s)], origin), b = toLocal(t.node, origin);
+        ctx.strokeStyle = "#ff7a59"; ctx.globalAlpha = .8; ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath(); ctx.moveTo(SX(a.x), SY(a.y)); ctx.lineTo(SX(b.x), SY(b.y)); ctx.stroke();
+        ctx.setLineDash([]); ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  // the in-progress segment, so you can see it land here as you click
+  if (state.draft) {
+    const d = state.draft;
+    const chain = d.nodes.slice();
+    if (state.cursor && (!TYPES[d.type].fixed || chain.length < TYPES[d.type].fixed))
+      chain.push({ lat:state.cursor.lat, lng:state.cursor.lng });
+    if (chain.length >= 2) paintSegment(chain, state.draftLanes, TYPES[d.type].raw, origin, { draft:true, dashed:true, width:state.laneWidth });
+  }
+
+  // scale bar
+  const raw = 110 / view.scale;
+  const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  const nice = [1, 2, 5, 10].map(m => m * pow).find(v => v >= raw / 1.6) || pow * 10;
+  const barPx = nice * view.scale;
+  const bx = w - barPx - 16, by = h - 20;
+  ctx.strokeStyle = "#6a7482"; ctx.lineWidth = 1; ctx.globalAlpha = 1;
+  ctx.beginPath();
+  ctx.moveTo(bx, by - 4); ctx.lineTo(bx, by); ctx.lineTo(bx + barPx, by); ctx.lineTo(bx + barPx, by - 4);
+  ctx.stroke();
+  ctx.fillStyle = "#8b95a3";
+  ctx.font = '11px "IBM Plex Mono", monospace';
+  ctx.textAlign = "center";
+  ctx.fillText(nice >= 1000 ? `${nice / 1000} km` : `${nice} m`, bx + barPx / 2, by - 7);
+  ctx.textAlign = "left";
+
+  note.textContent = `${laneCount} lane centerline${laneCount === 1 ? "" : "s"}`
+    + (state.follow ? " · locked to map" : " · free camera");
+}
+
+/* stage camera controls, only when not following the map */
+let pan = null;
+cv.addEventListener("mousedown", e => {
+  if (state.follow) return;
+  pan = { x:e.clientX, y:e.clientY, ox:view.ox, oy:view.oy };
+  cv.classList.add("panning");
+});
+window.addEventListener("mousemove", e => {
+  if (!pan) return;
+  view.ox = pan.ox + (e.clientX - pan.x);
+  view.oy = pan.oy + (e.clientY - pan.y);
+  drawStage();
+});
+window.addEventListener("mouseup", () => { pan = null; cv.classList.remove("panning"); });
+
+cv.addEventListener("wheel", e => {
+  if (state.follow) return;
+  e.preventDefault();
+  const r = cv.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  const next = Math.max(0.02, Math.min(60, view.scale * Math.exp(-e.deltaY * 0.0014)));
+  const f = next / view.scale;
+  view.ox = mx - (mx - view.ox) * f;
+  view.oy = my - (my - view.oy) * f;
+  view.scale = next;
+  drawStage();
+}, { passive:false });
+
+function setFollow(on) {
+  state.follow = on;
+  const b = document.getElementById("btnFollow");
+  b.setAttribute("aria-pressed", String(on));
+  cv.classList.toggle("free", !on);
+  if (on) syncStage(); else drawStage();
+}
+
+function setDraftLanes(n) {
+  state.draftLanes = Math.max(1, Math.min(8, n));
+  if (TYPES[state.mode]) state.laneMemory[state.mode] = state.draftLanes;
+  document.getElementById("draftLanes").value = state.draftLanes;
+  renderDraft(); renderStatus(); drawStage();
+}
+
+document.getElementById("hwName").addEventListener("input", e => {
+  state.highwayDefaults.name = e.target.value.trim();
+});
+document.getElementById("hwDirection").addEventListener("change", e => {
+  state.highwayDefaults.direction = e.target.value;
+});
+
+document.getElementById("draftLanes").addEventListener("change", e =>
+  setDraftLanes(parseInt(e.target.value, 10) || 1));
+
+document.getElementById("globalWidth").addEventListener("change", e => {
+  const v = Math.max(1.5, Math.min(6, parseFloat(e.target.value) || DEFAULT_LANE_WIDTH));
+  e.target.value = v;
+  commit();
+  state.laneWidth = v;
+  render();
+});
+
+document.getElementById("btnFollow").addEventListener("click", () => setFollow(!state.follow));
+document.getElementById("btnFit").addEventListener("click", fitStage);
+document.getElementById("btnArrows").addEventListener("click", e => {
+  state.showArrows = !state.showArrows;
+  e.currentTarget.setAttribute("aria-pressed", String(state.showArrows));
+  drawStage();
+});
+
+/* ===================== divider ===================== */
+
+const divider = document.getElementById("divider");
+const stage   = document.getElementById("stage");
+let split = null;
+
+divider.addEventListener("mousedown", e => {
+  e.preventDefault();
+  split = { x:e.clientX, w:stage.getBoundingClientRect().width };
+  divider.classList.add("dragging");
+  document.body.style.userSelect = "none";
+});
+window.addEventListener("mousemove", e => {
+  if (!split) return;
+  const w = Math.max(220, Math.min(window.innerWidth - 560, split.w - (e.clientX - split.x)));
+  stage.style.flexBasis = w + "px";
+  map.invalidateSize();
+  syncStage(); drawStage();
+});
+window.addEventListener("mouseup", () => {
+  if (!split) return;
+  split = null;
+  divider.classList.remove("dragging");
+  document.body.style.userSelect = "";
+});
+
+function toggleStage() {
+  const hidden = document.body.classList.toggle("no-stage");
+  map.invalidateSize();
+  if (!hidden) { syncStage(); drawStage(); }
+}
+
+/* ===================== rail ===================== */
+
+function renderTools() {
+  const host = document.getElementById("tools");
+  const entries = [["select", { label:"Select", key:"V", tint:"var(--fg-dim)" }]].concat(Object.entries(TYPES));
+  host.innerHTML = "";
+  for (const [id, t] of entries) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "tool";
+    b.style.setProperty("--tint", t.tint);
+    b.setAttribute("aria-pressed", String(state.mode === id));
+    b.innerHTML = `<span class="bar"></span><span class="lab"><b>${t.label}</b>
+      <span class="key">${t.key}${TYPES[id] && TYPES[id].fixed ? " · 3 clicks" : ""}</span></span>`;
+    b.addEventListener("click", () => setMode(id));
+    host.appendChild(b);
+  }
+}
+
+function renderStatus() {
+  const t = state.mode === "select" ? { label:"Select", tint:"var(--fg-dim)" } : TYPES[state.mode];
+  const el = document.getElementById("status");
+  el.style.setProperty("--tint", t.tint);
+  document.getElementById("stMode").textContent = t.label;
+  document.getElementById("stHint").textContent =
+    state.snapTarget && state.mode !== "select"
+      ? `Snapping to ${state.snapTarget} — click to share that node.`
+      : HINTS[state.mode];
+
+  let count = "";
+  if (state.draft) {
+    const fixed = TYPES[state.draft.type].fixed;
+    count = fixed ? `— node ${state.draft.nodes.length + 1} of ${fixed}`
+                  : `— ${state.draft.nodes.length} node${state.draft.nodes.length === 1 ? "" : "s"} placed`;
+  }
+  if (state.mode !== "select")
+    count += `${count ? " · " : "— "}${state.draftLanes} lane${state.draftLanes === 1 ? "" : "s"} ([ ])`;
+  document.getElementById("stCount").textContent = count;
+}
+
+const row = (label, html) => `<div class="field"><label>${label}</label><div>${html}</div></div>`;
+
+function sel(options, value, field, placeholder) {
+  const opts = (placeholder ? `<option value="">${placeholder}</option>` : "")
+    + options.map(o => {
+        const [v, label] = Array.isArray(o) ? o : [o, o];
+        return `<option value="${v}"${v === value ? " selected" : ""}>${label}</option>`;
+      }).join("");
+  return `<select data-f="${field}">${opts}</select>`;
+}
+
+function renderInspector() {
+  const host = document.getElementById("inspector");
+  const s = seg(state.selected);
+  if (!s) {
+    host.innerHTML = `<div class="empty">Nothing selected. Click a segment or node on the map, or pick one from the list.</div>`;
+    return;
+  }
+
+  const rows = [
+    row("Id", `<span class="num" style="color:var(--fg-dim)">${s.id}</span>`),
+    row("Lanes", `<input type="number" min="1" max="8" value="${s.lanes}" data-f="lanes">`),
+    row("Lane width", `<input type="number" min="1.5" max="6" step="0.1" value="${s.laneWidth ?? ""}"
+         placeholder="${state.laneWidth} m" data-f="laneWidth">`)
+  ];
+
+  if (s.type === "highway") {
+    rows.push(row("Name", `<input type="text" value="${esc(s.name)}" placeholder="I-95" data-f="name" autocomplete="off">`));
+    rows.push(row("Direction", sel(["north","south","east","west"], s.direction, "direction")));
+  }
+
+  if (s.type === "onramp" || s.type === "offramp") {
+    rows.push(row("Ramp", sel([["onramp","on-ramp"],["offramp","off-ramp"]], s.type, "type")));
+    rows.push(row("Ramp number", `<input type="number" min="0" value="${s.number ?? ""}" placeholder="—" data-f="number">`));
+    rows.push(row("Connects to", sel(["highway","road"], s.source, "source", "Choose one")));
+    if (s.source === "highway")
+      rows.push(row("Which highway", sel(state.segments.filter(x => x.type === "highway").map(h => h.id), s.sourceId, "sourceId", "Choose one")));
+  }
+
+  if (s.type === "merge") {
+    rows.push(row("Zone", sel([["merge","converging (on-ramp)"],["diverge","diverging (off-ramp)"]], s.role || "merge", "role")));
+    const rn = s.nodes[refIndex(s)];
+    rows.push(row(zoneLabel(s, refTag(s)), rn && rn.ref
+      ? `<span class="num" style="color:var(--merge)">${rn.ref}</span>`
+      : `<span style="color:var(--bad)">not linked</span>`));
+  }
+
+  const problem = problemWith(s);
+  host.innerHTML = rows.join("")
+    + (problem ? `<div class="flag"><span>!</span><span>${problem}</span></div>` : "")
+    + `<div style="margin-top:12px;display:flex;gap:7px">
+         <button class="btn" type="button" id="btnReverse">Reverse direction</button>
+         <button class="btn" type="button" id="btnDelete">Delete segment</button>
+       </div>`;
+
+  host.querySelectorAll("[data-f]").forEach(el => {
+    el.addEventListener("change", () => {
+      commit();
+      const f = el.dataset.f;
+      let v = el.value;
+      if (f === "lanes")     v = Math.max(1, Math.min(8, parseInt(v, 10) || 1));
+      if (f === "number")    v = v === "" ? null : parseInt(v, 10);
+      if (f === "laneWidth") v = v === "" ? null : Math.max(1.5, Math.min(6, parseFloat(v)));
+      if (v === "") v = null;
+
+      if (f === "type" && v !== s.type) {
+        s.type = v;
+        s.id = nextSegId(v);            // keep the id honest about what this is
+        state.selected = s.id;
+      } else if (f === "role") {
+        s.role = v;
+        relinkZone(s);                  // the other end owns the highway now
+      } else {
+        s[f] = v;
+      }
+      if (f === "source" && v !== "highway") s.sourceId = null;
+      if (s.type === "highway" && (f === "name" || f === "direction")) {
+        state.highwayDefaults[f] = v || "";
+        const box = document.getElementById(f === "name" ? "hwName" : "hwDirection");
+        if (box) box.value = v || "";
+      }
+      render();
+    });
+  });
+  host.querySelector("#btnReverse").addEventListener("click", () => reverseSegment(s));
+  host.querySelector("#btnDelete").addEventListener("click", () => {
+    commit();
+    state.segments = state.segments.filter(x => x.id !== s.id);
+    state.selected = null;
+    render();
+  });
+}
+
+function renderList() {
+  const host = document.getElementById("list");
+  host.innerHTML = "";
+  if (!state.segments.length) {
+    host.innerHTML = `<div class="empty" style="padding:4px 6px">Nothing drawn yet. Pick a road type above and start clicking along a centerline.</div>`;
+    return;
+  }
+  for (const s of state.segments) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "row";
+    b.style.setProperty("--tint", TYPES[s.type].raw);
+    b.setAttribute("aria-current", String(s.id === state.selected));
+    const bad = problemWith(s);
+    const title = s.type === "highway" && s.name
+      ? `${esc(s.name)} ${String(s.direction || "").charAt(0).toUpperCase()}`
+      : s.id;
+    b.innerHTML = `<span class="dot"></span><span class="id num">${title}</span>
+      <span class="meta">${s.lanes} lane${s.lanes === 1 ? "" : "s"} · ${s.nodes.length} nodes</span>
+      ${bad ? `<span class="warn" title="${bad}">!</span>` : ""}`;
+    b.addEventListener("click", () => selectSegment(s.id));
+    host.appendChild(b);
+  }
+}
+
+/* ===================== export / import ===================== */
+
+function buildExport() {
+  const origin = originOf();
+  return {
+    version: 2,
+    generated: new Date().toISOString(),
+    origin: { lat:+origin.lat.toFixed(7), lon:+origin.lng.toFixed(7) },
+    laneWidth: state.laneWidth,
+    segments: state.segments.map(s => ({
+      // every segment carries every key, null where it doesn't apply,
+      // so the parser can deserialize one struct without probing for fields
+      id:        s.id,
+      type:      s.type,
+      role:      s.type === "merge" ? (s.role || "merge") : null,
+      name:      s.type === "highway" ? (s.name || null) : null,
+      direction: s.type === "highway" ? (s.direction || null) : null,
+      number:    (s.type === "onramp" || s.type === "offramp") ? (s.number ?? null) : null,
+      source:    (s.type === "onramp" || s.type === "offramp") ? (s.source || null) : null,
+      sourceId:  s.source === "highway" ? (s.sourceId || null) : null,
+      lanes:     s.lanes,
+      laneWidth: s.laneWidth || state.laneWidth,
+      nodes:     s.nodes.map((n, i) => ({
+        id:  n.id,
+        tag: n.tag || (i === 0 ? "start" : i === s.nodes.length - 1 ? "end" : "shape"),
+        ref: n.ref || null,
+        lat: +n.lat.toFixed(7),
+        lon: +n.lng.toFixed(7)
+      }))
+    }))
+  };
+}
+
+document.getElementById("btnExport").addEventListener("click", () => {
+  if (!state.segments.length) { toast("Nothing to export yet.", true); return; }
+  const problems = state.segments.filter(problemWith);
+  if (problems.length) {
+    state.selected = problems[0].id; render();
+    toast(`${problems.length} segment${problems.length === 1 ? "" : "s"} still incomplete. Fix ${problems[0].id} first.`, true);
+    return;
+  }
+  const blob = new Blob([JSON.stringify(buildExport(), null, 2)], { type:"application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "roads.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast(`Exported ${state.segments.length} segments.`);
+});
+
+document.getElementById("btnImport").addEventListener("click", () => document.getElementById("file").click());
+
+document.getElementById("file").addEventListener("change", async ev => {
+  const f = ev.target.files[0];
+  if (!f) return;
+  try {
+    const data = JSON.parse(await f.text());
+    commit();
+    state.laneWidth = data.laneWidth || DEFAULT_LANE_WIDTH;
+    document.getElementById("globalWidth").value = state.laneWidth;
+    const lastHw = (data.segments || []).filter(s => s.type === "highway").pop();
+    if (lastHw) {
+      state.highwayDefaults = { name:lastHw.name || "", direction:lastHw.direction || "north" };
+      document.getElementById("hwName").value = state.highwayDefaults.name;
+      document.getElementById("hwDirection").value = state.highwayDefaults.direction;
+    }
+    state.segments = (data.segments || []).map(s => ({
+      id:s.id, type:s.type, lanes:s.lanes || 1, name:s.name ?? null, direction:s.direction,
+      laneWidth:s.laneWidth || null, role:s.type === "merge" ? (s.role || "merge") : undefined,
+      number:s.number ?? null, source:s.source ?? null, sourceId:s.sourceId ?? null,
+      nodes:(s.nodes || []).map(n => ({
+        id:n.id, lat:n.lat, lng:n.lon ?? n.lng,
+        tag: s.type === "merge" && ZONE_TAGS.includes(n.tag) ? n.tag : undefined,
+        ref: n.ref || undefined
+      }))
+    }));
+
+    // older exports identified the stations by position
+    for (const s of state.segments) {
+      if (s.type !== "merge" || s.nodes.some(n => n.tag)) continue;
+      s.nodes[0].tag = "start";
+      s.nodes[s.nodes.length - 1].tag = "end";
+      if (s.nodes.length > 2) s.nodes[Math.floor((s.nodes.length - 1) / 2)].tag = "taper";
+    }
+    for (const t of Object.keys(state.counters)) {
+      const used = state.segments.filter(s => s.type === t)
+        .map(s => parseInt(String(s.id).split("_").pop(), 10)).filter(Number.isFinite);
+      state.counters[t] = used.length ? Math.max(...used) + 1 : 1;
+    }
+    const ids = state.segments.flatMap(s => s.nodes.map(n => parseInt(String(n.id).slice(2), 10))).filter(Number.isFinite);
+    state.nodeSeq = ids.length ? Math.max(...ids) + 1 : 1;
+
+    state.selected = null;
+    render();
+    const all = state.segments.flatMap(s => s.nodes);
+    if (all.length) map.fitBounds(L.latLngBounds(all.map(n => [n.lat, n.lng])).pad(.25));
+    toast(`Loaded ${state.segments.length} segments.`);
+  } catch (err) {
+    toast("That file isn't a road export this editor understands.", true);
+  }
+  ev.target.value = "";
+});
+
+/* ===================== keyboard ===================== */
+
+const KEYMAP = { "1":"highway", "2":"onramp", "3":"offramp", "4":"merge", "v":"select", "V":"select" };
+
+window.addEventListener("keydown", e => {
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
+  if (e.ctrlKey || e.metaKey) return;
+
+  if (KEYMAP[e.key]) { e.preventDefault(); setMode(KEYMAP[e.key]); return; }
+  if (e.key === "Escape") {
+    if (state.draft) { state.draft = null; state.cursor = null; render(); }
+    else { state.selected = null; render(); }
+    return;
+  }
+  if (e.key === "Enter") { if (state.draft) finishDraft(); return; }
+  if (e.key === "Backspace") {
+    e.preventDefault();
+    if (state.draft && state.draft.nodes.length) {
+      state.draft.nodes.pop();
+      if (!state.draft.nodes.length) state.draft = null;
+      renderDraft(); renderStatus(); drawStage();
+    }
+    return;
+  }
+  if (e.key === "Delete") {
+    const s = seg(state.selected);
+    if (s) { commit(); state.segments = state.segments.filter(x => x.id !== s.id); state.selected = null; render(); }
+    return;
+  }
+  if (e.key === "[") { setDraftLanes(state.draftLanes - 1); return; }
+  if (e.key === "]") { setDraftLanes(state.draftLanes + 1); return; }
+  if (e.key === "f" || e.key === "F") { fitStage(); return; }
+  if (e.key === "p" || e.key === "P") { toggleStage(); return; }
+  if (e.key === "l" || e.key === "L") { setFollow(!state.follow); return; }
+  if (e.key === "d" || e.key === "D") {
+    const s = seg(state.selected);
+    if (s) reverseSegment(s);
+  }
+});
+
+/* ===================== toast ===================== */
+
+let toastTimer = null;
+function toast(msg, bad) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.className = "on" + (bad ? " bad" : "");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = bad ? "bad" : ""; }, 3200);
+}
+
+/* ===================== go ===================== */
+
+new ResizeObserver(() => { map.invalidateSize(); syncStage(); drawStage(); })
+  .observe(document.getElementById("work"));
+
+render();
+syncStage();
+</script>
+</body>
+</html>
